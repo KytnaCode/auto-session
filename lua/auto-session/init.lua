@@ -1,7 +1,7 @@
 local Lib = require("auto-session.lib")
 local Config = require("auto-session.config")
-
 local Storage = require("auto-session.storage")
+
 local uv = vim.uv
 
 -- Commands, autocmds and pickers converge here. The auto_* functions
@@ -703,14 +703,12 @@ local function save(ctx, opts)
     AutoSession.manually_named_session = manual
   end
   if Config.atomic_save then
-    local clear = {}
+    local metadata = {}
     for _, item in ipairs(Config.companion_files or {}) do
       local policy = item.clear_on_save
-      if policy == true or (type(policy) == "function" and policy(name)) then
-        table.insert(clear, item.suffix)
-      end
+      metadata[item.suffix] = policy == true or (type(policy) == "function" and policy(name) == true)
     end
-    local ok, published, err = require("auto-session.atomic").save(path, options, clear, companions)
+    local ok, published, err = require("auto-session.atomic").save(path, options, metadata, companions)
     ctx.published = published
     if not ok then
       error(err, 0)
@@ -733,7 +731,7 @@ end
 ---Run a short synchronous update inside an atomic SessionWritePost.
 ---Never wait for input or start another session operation in this callback.
 ---@param callback fun(path:string)
----@return boolean? ran True if called, false if superseded, nil outside a managed post event
+---@return boolean? ran True on success, false if superseded or failed, nil outside a managed post event
 function AutoSession.with_current_save(callback)
   return require("auto-session.atomic").with_current_save(callback)
 end

@@ -92,13 +92,20 @@ function M.with_current_save(callback)
   if not save then
     return nil
   end
-  return Storage.locked(save.path, function()
+  -- Neovim can log an autocmd error and return normally. Carry owner
+  -- failures back to the writer explicitly so recovery still runs.
+  local ok, ran = pcall(Storage.locked, save.path, function()
     if vim.v.this_session ~= save.path or not current(save) then
       return false
     end
     callback(save.path)
     return true
   end)
+  if not ok then
+    save.listener_error = tostring(ran)
+    return false
+  end
+  return ran
 end
 
 ---Publish or remove a built-in companion after staging. Check both files
@@ -123,7 +130,7 @@ function M.companion(save, target, write)
   end
 end
 
-local function publish(save, file, target, opts, clear)
+local function publish(save, file, target, opts, metadata)
   local path = save.path
   Storage.locked(path, function()
     local dest, existing = M.check_destination(path, opts)
@@ -132,9 +139,13 @@ local function publish(save, file, target, opts, clear)
     local extra, shada = Storage.extra_path(path), path .. ".shada"
     save.previous = { [extra] = Storage.entry(extra), [shada] = Storage.entry(shada) }
     local obsolete = {}
-    for _, suffix in ipairs(clear) do
-      local metadata = path .. suffix
-      obsolete[metadata] = writable(metadata)
+    for suffix, clear in pairs(metadata) do
+      local companion = path .. suffix
+      local info = Storage.entry(companion)
+      assert(not info or (info.type == "file" and info.nlink == 1), "Unsafe session metadata: " .. companion)
+      if clear then
+        obsolete[companion] = writable(companion)
+      end
     end
 
     replace(file, target, existing)
@@ -142,9 +153,9 @@ local function publish(save, file, target, opts, clear)
     vim.v.this_session = path
     -- ctime can change during rename. Snapshot after it, still under lock.
     save.version = assert(uv.fs_stat(path))
-    for metadata, info in pairs(obsolete) do
-      if Storage.same_version(info, Storage.entry(metadata)) then
-        assert(uv.fs_unlink(metadata))
+    for companion, info in pairs(obsolete) do
+      if Storage.same_version(info, Storage.entry(companion)) then
+        assert(uv.fs_unlink(companion))
       end
     end
   end)
@@ -153,12 +164,12 @@ end
 ---Stage and validate the script, then publish it with a same-filesystem rename.
 ---@param path string Absolute logical session path, possibly a symlink
 ---@param opts AutoSession.AtomicOptions
----@param clear string[] Metadata suffixes to retire before SessionWritePost
+---@param metadata table<string,boolean> Whether to retire each suffix before SessionWritePost
 ---@param companions fun(save: table): boolean
 ---@return boolean ok True if the script and follow-up work both succeeded
 ---@return boolean published True once rename succeeded, even on a later error
 ---@return string? err
-function M.save(path, opts, clear, companions)
+function M.save(path, opts, metadata, companions)
   local previous = vim.v.this_session
   local save = { path = path, published = false }
   local ok, err = pcall(function()
@@ -171,12 +182,13 @@ function M.save(path, opts, clear, companions)
 
     staged(path, stat ~= nil, serialize, function(file)
       vim.v.this_session = previous
-      publish(save, file, target, opts, clear)
+      publish(save, file, target, opts, metadata)
     end)
     if events then
       writing = save
       vim.api.nvim_exec_autocmds("SessionWritePost", { modeline = false })
       writing = nil
+      assert(not save.listener_error, save.listener_error)
     end
     assert(current(save), "Session changed: " .. path)
     assert(companions(save), "Cannot update extra commands for " .. path)

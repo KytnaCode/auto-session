@@ -217,6 +217,45 @@ describe("Companion ownership", function()
     end)
   end
 
+  it("unwinds a throwing post listener and releases its lock for a retry", function()
+    local managed
+    vim.api.nvim_create_autocmd("SessionWritePost", {
+      group = group,
+      once = true,
+      callback = function()
+        managed = session.with_current_save(function()
+          error("owner write failed")
+        end)
+      end,
+    })
+    assert.False(session.save_session("work"))
+    assert.False(managed)
+    assert.True(events[1].published)
+    assert.matches("owner write failed", events[1].error)
+    assert.same({ "let g:owner = 1" }, vim.fn.readfile(extra))
+    assert.True(session.save_session("work"))
+  end)
+
+  if vim.fn.has("win32") == 0 then
+    it("refuses linked metadata before notifying its owner", function()
+      local target = dir .. "outside"
+      assert(uv.fs_rename(notes, target))
+      assert(uv.fs_symlink(target, notes))
+      local seen = false
+      vim.api.nvim_create_autocmd("SessionWritePost", {
+        group = group,
+        callback = function()
+          seen = true
+        end,
+      })
+      assert.False(session.save_session("work"))
+      assert.False(seen)
+      assert.False(events[1].published)
+      assert.same({ "old" }, vim.fn.readfile(target))
+      assert.equals("link", uv.fs_lstat(notes).type)
+    end)
+  end
+
   it("rejects unsafe and reserved suffixes at setup", function()
     for _, suffix in ipairs({ "", ".a/b", ".a\\b", ".a.vim", ".SHADA", "../x", ".txt:stream" }) do
       assert.has_error(function()
