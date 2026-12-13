@@ -984,6 +984,7 @@ function AutoSession.delete_session_file(session_path, session_name)
 
   if not result then
     Lib.logger.error("delete_session_file Failed to delete session: " .. session_name)
+    return false
   else
     if Config.auto_save and vim.fn.fnamemodify(vim.v.this_session, ":t") == vim.fn.fnamemodify(session_path, ":t") then
       -- session_name might be nil (e.g. when using cwd), unescape escaped_session_name instead
