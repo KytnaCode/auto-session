@@ -900,6 +900,9 @@ end
 ---@param opts? RestoreOpts
 ---@return boolean restored
 function AutoSession.restore_session(session_name, opts)
+  if AutoSession.restore_in_progress then
+    return false
+  end
   local session_dir = AutoSession.get_root_dir()
   Lib.logger.debug("restore_session start", { session_dir, session_name })
   opts = opts or {}
@@ -1006,131 +1009,136 @@ local function source_session(cmd)
   return ok, result
 end
 
+-- Recheck around user code instead of holding a filesystem lock through
+-- arbitrary callbacks. Neovim also sources the adjacent x.vim automatically.
+local function restore_guard(path)
+  local version = assert(uv.fs_stat(path))
+  local extra = vim.endswith(path, ".vim") and Storage.extra_path(path) or nil
+  local commands = extra and Storage.entry(extra)
+  local function check(inspect)
+    if inspect then
+      assert(Lib.is_complete_session(path), "Incomplete or unreadable session: " .. path)
+      assert(not extra or not Storage.conflicting_layout(path), "Overlapping session files: " .. path)
+    end
+    assert(Storage.same_version(version, uv.fs_stat(path)), "Session changed during restore: " .. path)
+    if extra then
+      assert(Storage.same_version(commands, Storage.entry(extra)), "Extra commands changed during restore: " .. extra)
+    end
+  end
+  return version, check
+end
+
+local function stop_language_servers()
+  if type(Config.lsp_stop_on_restore) == "function" then
+    Config.lsp_stop_on_restore()
+  else
+    for _, client in ipairs(vim.lsp.get_clients()) do
+      client:stop()
+    end
+  end
+end
+
+-- The caller owns cleanup even when a predicate, :rshada or the error
+-- handler raises. Before teardown a veto leaves the old workspace usable.
+local function load_layout(ctx, opts)
+  local path = ctx.path
+  local version, check = restore_guard(path)
+  check(true)
+  local results = AutoSession.run_cmds("pre_restore", ctx.name) or {}
+  if opts.is_autorestore and vim.tbl_contains(results, false) then
+    vim.notify("Not auto-restoring session because a pre_restore hook returned false")
+    return false
+  end
+
+  if not opts.is_startup_autorestore and Config.lsp_stop_on_restore then
+    check()
+    stop_language_servers()
+  end
+  check(true)
+
+  ctx.started = true
+  if Config.git_auto_restore_on_branch_change then
+    require("auto-session.git").stop_watcher()
+  end
+  -- Read ShaDa before removing windows so a corrupt companion leaves the
+  -- layout intact. Only escape literal paths where they enter Ex commands.
+  local escaped = Lib.escape_string_for_vim(path)
+  if Config.save_and_restore_shada and vim.fn.filereadable(path .. ".shada") == 1 then
+    vim.cmd("rshada! " .. escaped .. ".shada")
+  end
+
+  local function attempt(prefix)
+    check()
+    Lib.conditional_buffer_wipeout(Config.preserve_buffer_on_restore)
+    vim.cmd("silent clearjumps")
+    -- Buffer events can publish another layout or replace its commands.
+    check()
+    local success, err = source_session(prefix .. "source " .. escaped)
+    check()
+    return success, err
+  end
+
+  local success, result = attempt("silent ")
+  if not success then
+    -- A silent retry can recover part of the layout. The original error
+    -- still determines whether autosaving that layout is safe.
+    if Config.continue_restore_on_error then
+      attempt("silent! ")
+    end
+    local handler = Config.restore_error_handler or AutoSession.default_restore_error_handler
+    if not handler(result) then
+      return false
+    end
+  end
+  if Config.single_session_mode then
+    AutoSession.manually_named_session = true
+  end
+  if Config.git_use_branch_name and Config.git_auto_restore_on_branch_change then
+    require("auto-session.git").start_watcher(get_current_dir_session_name(), ".git/HEAD")
+  end
+  remember(path, version)
+  return true
+end
+
 ---Restores a session from a specific file
 ---@param session_path string The session file to load
 ---@param opts? RestoreOpts|nil restore options
 ---@return boolean Was a session restored
 function AutoSession.restore_session_file(session_path, opts)
-  session_path = vim.fn.fnamemodify(session_path, ":p")
-  local version = uv.fs_stat(session_path)
-  -- Validate before hooks, LSP shutdown or clearing windows. An empty file
-  -- can be sourced successfully and still destroy the user's layout.
-  if not Lib.is_complete_session(session_path) then
-    Lib.logger.error("Refusing to restore an incomplete or unreadable session: " .. session_path)
+  if AutoSession.restore_in_progress then
     return false
   end
-  if vim.endswith(session_path, ".vim") and Storage.conflicting_layout(session_path) then
-    Lib.logger.error("Cannot restore a layout that overlaps an extra-command file: " .. session_path)
-    return false
-  end
-  Lib.logger.debug("restore_session_file restoring session from: " .. session_path)
+  local ctx = {
+    path = vim.fn.fnamemodify(session_path, ":p"),
+    name = Lib.get_session_display_name(vim.fn.fnamemodify(session_path, ":t")),
+  }
   opts = opts or {}
-
-  local session_name = Lib.get_session_display_name(vim.fn.fnamemodify(session_path, ":t"))
-  local results = AutoSession.run_cmds("pre_restore", session_name) or {}
-
-  -- If this is an auto-restore and a pre_restore hook returned false
-  -- then abort restoring the session
-  if opts.is_autorestore then
-    Lib.logger.debug("pre_restore results:", results)
-    for _, result in ipairs(results) do
-      if result == false then
-        Lib.logger.debug("pre_restore hook returned false, will not auto-restore", results)
-        vim.notify("Not auto-restoring session because a pre_restore hook returned false")
-        return false
-      end
-    end
-  end
-
-  -- Stop any language servers if config is set but don't do
-  -- this on startup as it causes a perceptible delay (and we
-  -- know there aren't any language servers anyway)
-  if not opts.is_startup_autorestore then
-    if Config.lsp_stop_on_restore then
-      if type(Config.lsp_stop_on_restore) == "function" then
-        Config.lsp_stop_on_restore()
-      else
-        local clients = vim.lsp.get_clients()
-        if #clients > 0 then
-          for _, client in ipairs(clients) do
-            client:stop()
-          end
-        end
-      end
-    end
-  end
-  -- Keep the filesystem path literal. Only Ex arguments need fnameescape.
-  local vim_session_path = Lib.escape_string_for_vim(session_path)
-  local cmd = "source " .. vim_session_path
-
-  -- Sourcing a layout can run :cd. Suppress recursive save/restore even
-  -- for custom scripts that never set Neovim's g:SessionLoad marker.
+  -- A hook or script can run :cd before setting g:SessionLoad. Suppress
+  -- recursive transitions and always release both guards, even on errors.
+  local marker = vim.g.SessionLoad
   AutoSession.restore_in_progress = true
-
-  if Config.git_auto_restore_on_branch_change then
-    require("auto-session.git").stop_watcher()
-  end
-
-  -- Clear the buffers and jumps
-  Lib.conditional_buffer_wipeout(Config.preserve_buffer_on_restore)
-  vim.cmd("silent clearjumps")
-
-  -- Read shada (if enabled)
-  if Config.save_and_restore_shada then
-    local shada_file = session_path .. ".shada"
-    if vim.fn.filereadable(shada_file) == 1 then
-      Lib.logger.debug("reading shada")
-      vim.cmd("rshada! " .. vim_session_path .. ".shada")
-    end
-  end
-
-  local success, result = source_session("silent " .. cmd)
-
-  -- A silent! retry may recover part of the layout. Keep the original
-  -- failure for the error handler, which decides whether autosave is safe.
-  if not success and Config.continue_restore_on_error then
-    Lib.conditional_buffer_wipeout(Config.preserve_buffer_on_restore)
-    vim.cmd("silent clearjumps")
-
-    source_session("silent! " .. cmd)
-  end
-
-  if Config.single_session_mode then
-    -- Maintain manually named session flag when restoring in single session mode
-    AutoSession.manually_named_session = true
-  end
-
+  local ok, restored = pcall(load_layout, ctx, opts)
   AutoSession.restore_in_progress = false
-
-  -- Clear any saved command line args since we don't need them anymore
-  launch_argv = nil
-
-  if not success then
-    ---@cast result string
-    ---@type fun(error_msg:string): keep_auto_save:boolean
-    local error_handler = type(Config.restore_error_handler) == "function" and Config.restore_error_handler
-      or AutoSession.default_restore_error_handler
-    if not error_handler(result) then
-      Lib.logger.debug("Error while restoring, disabling autosave")
+  if ctx.started then
+    vim.g.SessionLoad = marker
+    launch_argv = nil
+  end
+  if not ok or not restored then
+    if ctx.started then
+      owned = nil
       Config.auto_save = false
-      return false
     end
+    if not ok then
+      Lib.logger.error("Could not restore " .. ctx.path .. ": " .. tostring(restored))
+    end
+    return false
   end
 
-  Lib.logger.debug("Restored session: " .. session_name)
-  if opts.show_message == nil or opts.show_message then
-    vim.notify("Restored session: " .. session_name)
+  if opts.show_message ~= false then
+    vim.notify("Restored session: " .. ctx.name)
   end
-
-  if Config.git_use_branch_name and Config.git_auto_restore_on_branch_change then
-    -- start watching for branch changes
-    require("auto-session.git").start_watcher(get_current_dir_session_name(), ".git/HEAD")
-  end
-
-  remember(session_path, version)
-  AutoSession.run_cmds("post_restore", session_name)
-
-  write_to_session_control_json(session_path)
+  AutoSession.run_cmds("post_restore", ctx.name)
+  write_to_session_control_json(ctx.path)
   return true
 end
 
