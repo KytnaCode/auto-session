@@ -381,7 +381,7 @@ local function inspect_script(path, check_footer)
     uv.fs_close(fd)
     return nil, false
   end
-  local head = uv.fs_read(fd, 64, 0)
+  local head = uv.fs_read(fd, check_footer and 64 or 128, 0)
   local first = head and head:match("^[^\r\n]*")
   local native = first and first:match("^%s*let%s+SessionLoad%s*=%s*1%s*$") ~= nil
   local complete = head ~= nil and head ~= ""
@@ -394,13 +394,25 @@ local function inspect_script(path, check_footer)
     end
   end
   uv.fs_close(fd)
-  return native, complete
+  return native, complete, first
 end
 
----Return nil on failure so callers never treat an unreadable file as extra commands.
+---Return nil on failure to distinguish an unreadable file from a custom script.
 ---@return boolean? native
 function Lib.is_native_session(path)
   return (inspect_script(path, false))
+end
+
+---An annotated or interrupted SessionLoad assignment can belong to a
+---neighboring layout even if it lacks the exact native header. An ordinary
+---command that just reads this variable is safe to keep as a companion.
+function Lib.is_extra_commands(path)
+  local _, _, first = inspect_script(path, false)
+  if not first then
+    return false
+  end
+  local target = first:match("^%s*let%s+([%w_:]+)")
+  return target ~= "SessionLoad" and target ~= "g:SessionLoad"
 end
 
 ---Restore accepts custom scripts. The atomic writer sets require_native

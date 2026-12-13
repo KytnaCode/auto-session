@@ -63,6 +63,35 @@ describe("Session file ownership", function()
     assert.equals(0, vim.fn.filereadable(commands))
   end)
 
+  it("never adopts a neighboring layout with an annotated or incomplete header", function()
+    assert.True(session.save_session("project"))
+    local neighbor = TL.makeSessionPath("projectx")
+    local lines = { 'let SessionLoad = 1 " custom layout', "unlet SessionLoad" }
+    vim.fn.writefile(lines, neighbor)
+    assert.False(session.restore_session("project"))
+    for _, atomic in ipairs({ false, true }) do
+      config.atomic_save = atomic
+      assert.False(session.save_session("project"))
+      assert.same(lines, vim.fn.readfile(neighbor))
+    end
+    vim.fn.writefile({ "let SessionLoad =" }, neighbor)
+    assert.True(session.delete_session("project"))
+    assert.same({ "let SessionLoad =" }, vim.fn.readfile(neighbor))
+  end)
+
+  it("accepts ordinary commands that mention SessionLoad", function()
+    config.save_extra_cmds = {
+      function()
+        return "let g:seen = exists('g:SessionLoad')"
+      end,
+    }
+    assert.True(session.save_session("project"))
+    assert.True(session.save_session("project"))
+    assert.True(session.restore_session("project"))
+    assert.equals(1, vim.g.seen)
+    vim.g.seen = nil
+  end)
+
   for _, atomic in ipairs({ false, true }) do
     it("protects extra commands from a conflicting name with atomic_save=" .. tostring(atomic), function()
       config.atomic_save = atomic

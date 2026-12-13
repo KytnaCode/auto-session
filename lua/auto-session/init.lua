@@ -436,7 +436,7 @@ local function save_extra_cmds(session_path, session_name, publication)
   end
   -- A hook may have created a neighboring layout since the preflight.
   local stat = uv.fs_lstat(extra_file)
-  if stat and (stat.type ~= "file" or Lib.is_native_session(extra_file) ~= false) then
+  if stat and (stat.type ~= "file" or not Lib.is_extra_commands(extra_file)) then
     return false
   end
   if vim.tbl_isempty(data_to_write) then
@@ -889,7 +889,7 @@ function AutoSession.restore_session(session_name, opts)
     local user_commands_path = Storage.extra_path(session_path)
 
     -- Keep an existing destination and never migrate a neighboring layout.
-    if Lib.is_native_session(legacy_user_commands_path) == false then
+    if Lib.is_extra_commands(legacy_user_commands_path) then
       if vim.fn.filereadable(user_commands_path) == 0 then
         Lib.logger.debug("restore_session Renaming legacy user commands" .. legacy_user_commands_path)
         uv.fs_rename(legacy_user_commands_path, user_commands_path)

@@ -44,7 +44,7 @@ function M.conflicting_layout(path)
   if not entry and code ~= "ENOENT" then
     return true
   end
-  if entry and (entry.type ~= "file" or Lib.is_native_session(extra) ~= false) then
+  if entry and (entry.type ~= "file" or not Lib.is_extra_commands(extra)) then
     return true
   end
   if Lib.has_extra_suffix(path) then
@@ -98,7 +98,7 @@ local function snapshot(path)
   end
   local extra = M.extra_path(path)
   add(extra)
-  if files[extra] and Lib.is_native_session(extra) ~= false then
+  if files[extra] and not Lib.is_extra_commands(extra) then
     files[extra] = nil
   end
   return files
