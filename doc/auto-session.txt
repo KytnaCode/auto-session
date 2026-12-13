@@ -5,9 +5,13 @@
 Table of Contents                             *auto-session-table-of-contents*
 
 1. Installation                                    |auto-session-installation|
+  - lazy.nvim                            |auto-session-installation-lazy.nvim|
+  - vim.pack                              |auto-session-installation-vim.pack|
+  - Migration                            |auto-session-installation-migration|
 2. First session                                  |auto-session-first-session|
 3. Commands                                            |auto-session-commands|
 4. Startup and exit                            |auto-session-startup-and-exit|
+  - Common setups                |auto-session-startup-and-exit-common-setups|
 5. Directories and Git                      |auto-session-directories-and-git|
 6. Session picker                                |auto-session-session-picker|
 7. Storage                                              |auto-session-storage|
@@ -33,8 +37,16 @@ fork <https://github.com/abhi-k9/auto-session> of rmagatti/auto-session
 ==============================================================================
 1. Installation                                    *auto-session-installation*
 
-With lazy.nvim <https://github.com/folke/lazy.nvim>, load the plugin before
-`VimEnter` so it can capture startup arguments.
+Choose one installation method. Load AutoSession before `VimEnter` so it can
+capture startup arguments. Both examples opt into atomic saves. The plugin
+works without a picker dependency.
+
+
+LAZY.NVIM                                *auto-session-installation-lazy.nvim*
+
+Add this spec to lazy.nvim <https://github.com/folke/lazy.nvim>, for example in
+`lua/plugins/auto-session.lua` if you import the `plugins` directory. Lazy
+calls `setup` with `opts`.
 
 >lua
     return {
@@ -50,10 +62,15 @@ With lazy.nvim <https://github.com/folke/lazy.nvim>, load the plugin before
     }
 <
 
-With another plugin manager, install `abhi-k9/auto-session` and call setup once
-in your startup configuration.
+
+VIM.PACK                                  *auto-session-installation-vim.pack*
+
+Add this to `init.lua` and confirm the installation on first launch. With
+another plugin manager, install `abhi-k9/auto-session` there and omit the
+`vim.pack.add` line.
 
 >lua
+    vim.pack.add({ "https://github.com/abhi-k9/auto-session" })
     vim.opt.sessionoptions:append("localoptions")
     require("auto-session").setup({ atomic_save = true })
 <
@@ -62,23 +79,31 @@ If you customize `'sessionoptions'`, include `buffers` to reopen hidden buffers
 and `localoptions` for filetypes and highlighting. Check the effective settings
 with `:checkhealth auto-session`.
 
-**Switching from upstream** — Replace the plugin source, update the lockfile
-and keep your existing `root_dir`. Load only one copy of AutoSession. The fork
-reads existing Neovim session scripts and recognizes older session filenames.
-Back up your session directory before changing naming or cleanup settings.
+
+MIGRATION                                *auto-session-installation-migration*
+
+Replace the plugin source, update the lockfile and keep your existing
+`root_dir`. Load only one copy of AutoSession. The fork reads existing Neovim
+session scripts and recognizes older session filenames. Back up your session
+directory before changing naming or cleanup settings.
 
 
 ==============================================================================
 2. First session                                  *auto-session-first-session*
 
-1. Start `nvim` in a project. Open a few files and split a window.
-2. Write your changes and run `:AutoSession save`. Quit and reopen `nvim` in that directory.
-3. Run `:AutoSession save weekly notes` to keep a separate named layout. Use `:AutoSession search` to switch between layouts.
-
 **Write modified files before restoring.** Session scripts record how to reopen
 files. They do not store unsaved edits. Restoring normally wipes existing
 buffers, including modified ones. Use `preserve_buffer_on_restore` to keep
 selected buffers.
+
+1. In a project with two existing files, start `nvim` with no file arguments. Use `:edit README.md` and `:vsplit Makefile`, substituting two files from your project.
+2. Run `:AutoSession save`, then `:echo v:this_session`. You should see the full path of a `.vim` script in the session directory.
+3. Quit with `:qa` and run `nvim` again from the same directory. Both windows should reopen. If they do not, run `:checkhealth auto-session` and check the startup rules below.
+4. Try `:AutoSession save weekly notes` to create a named layout. Further unnamed saves and autosaves now update `weekly notes`. Use `:AutoSession restore weekly notes` to load it explicitly.
+
+To go back to the directory layout, run `:AutoSession restore` without a name.
+The picker is available through `:AutoSession search`. Inside Neovim, `:help
+auto-session-commands` opens the command reference.
 
 
 ==============================================================================
@@ -112,10 +137,14 @@ selected buffers.
   :AutoSession purgeOrphaned          Delete directory sessions whose
                                       directories no longer exist.
   -----------------------------------------------------------------------
-Names can contain spaces. Use the full name without the `.vim` extension. After
-saving or restoring a manual name, autosave continues to use it. Deleting the
-active session clears `v:this_session` and disables autosave to avoid
-immediately recreating it.
+Square brackets indicate optional arguments. Names can contain spaces. Use the
+full logical name without the `.vim` extension.
+
+**Deleting a named session** requires its name, even when it is active. For
+example, `:AutoSession delete weekly notes` targets that layout. Bare
+`:AutoSession delete` targets the directory session. Deleting the active
+session clears `v:this_session` and disables autosave to avoid immediately
+recreating it.
 
 
 ==============================================================================
@@ -127,10 +156,34 @@ immediately recreating it.
 - Piped input and ordinary headless runs skip automatic saves and restores. Manual commands and Lua calls remain available.
 - On exit, `auto_create = false` restricts autosave to existing sessions. With `auto_delete_empty_sessions = true`, leaving only empty, unnamed buffers can delete the active session.
 
-For manual control, set `auto_restore = false` and `auto_save = false`. Set
-`enabled = false` to disable automatic management, including startup cleanup.
-To avoid loading the plugin altogether, use your plugin manager’s condition
-setting.
+
+COMMON SETUPS                    *auto-session-startup-and-exit-common-setups*
+
+Merge these options into the existing `opts` or `setup` table. Choose the row
+that fits your workflow.
+
+  -----------------------------------------------------------------------------
+  Goal                                Options
+  ----------------------------------- -----------------------------------------
+  Require an existing session for     auto_create = false
+  autosave
+
+  Choose what to restore at startup,  auto_restore = false
+  then save on exit
+
+  Keep a saved layout after closing   auto_delete_empty_sessions = false
+  its final buffer
+
+  Turn off automatic saving and       auto_restore = false, auto_save = false
+  restoring
+  -----------------------------------------------------------------------------
+With `auto_create = false`, create the first layout with `:AutoSession save`.
+With only `auto_restore = false`, exiting can still overwrite a previous
+layout.
+
+Set `enabled = false` to disable automatic management, including startup
+cleanup. To avoid loading the plugin altogether, use your plugin manager’s
+condition setting.
 
 
 ==============================================================================
@@ -255,8 +308,21 @@ handler disables autosave for most errors to protect the original layout.
 `delete_session(name)` accept an optional name. Use `restore_session` for a
 direct restore. `autosave_and_restore` attempts an eligible outgoing autosave
 when switching away from the directory session and forwards options to the
-restore. It can still switch if autosave skips or fails. If saving is
-mandatory, check the result of `save_session` first.
+restore. It can still switch if autosave skips or fails. To switch only after a
+successful save, write any modified files first. This example handles both a
+`false` result and an exception from `save_session`.
+
+>lua
+    local session = require("auto-session")
+    local ok, saved = pcall(session.save_session)
+    if not ok then
+      vim.notify(tostring(saved), vim.log.levels.ERROR)
+    elseif not saved then
+      vim.notify("Save failed. Keeping the current layout.", vim.log.levels.WARN)
+    else
+      session.restore_session("weekly notes")
+    end
+<
 
 For a statusline, call `require("auto-session.lib").current_session_name(true)`
 to show the last path component with any branch or tag. Omit `true` for the
@@ -270,7 +336,7 @@ Hooks accept lists of Ex commands and Lua functions. Merge the options you need
 into one setup call.
 
 - `pre_save_cmds` and `pre_restore_cmds` receive the session name. Returning `false` cancels an automatic operation. Explicit saves and restores ignore that veto.
-- `post_save_cmds` and `post_restore_cmds` run after success. A failed operation can skip its post hook. An integration that temporarily hides UI should arrange its own failure cleanup.
+- `post_save_cmds` and `post_restore_cmds` run after success. Restore and delete hooks can receive a display label with branch or tag annotations. Use `vim.v.this_session` after restore to find the actual script. A failed operation can skip its post hook. An integration that temporarily hides UI should arrange its own failure cleanup.
 - `pre_delete_cmds` runs before the delete attempt. Its return value does not cancel deletion. `post_delete_cmds` follows successful deletion of the primary script.
 - `no_restore_cmds` runs when automatic restore finds no usable session. Its argument is `true` at startup, `false` on later attempts and absent for piped input.
 - With directory change handling, `pre_cwd_changed_cmds` runs after the outgoing autosave attempt. `post_cwd_changed_cmds` follows the scheduled restore attempt.
@@ -314,7 +380,24 @@ other plugin state. Keep files managed by other plugins in their own directory.
 ==============================================================================
 10. Troubleshooting                             *auto-session-troubleshooting*
 
-- Run `:checkhealth auto-session`, `:set sessionoptions?` and `:messages`. Set `log_level = "debug"` temporarily to see how AutoSession chose a name or skipped an operation.
+  -----------------------------------------------------------------------
+  Check                               What to look for
+  ----------------------------------- -----------------------------------
+  :verbose command AutoSession        The command exists after setup. If
+                                      it is missing, check your plugin
+                                      spec and restart.
+
+  :pwd and :args                      The directory and file arguments
+                                      may point to a different workflow
+                                      than expected.
+
+  :echo v:this_session                The active script path. An empty
+                                      string means no script is active.
+
+  :checkhealth auto-session           The session directory, selected
+                                      picker and configuration warnings.
+  -----------------------------------------------------------------------
+- Run `:set sessionoptions?` and `:messages`. Set `log_level = "debug"` temporarily to see how AutoSession chose a name or skipped an operation.
 - If startup does nothing, confirm the plugin loads before `VimEnter` and check the launch arguments and directory filters. If a dashboard replaces your layout, add its filetype to `bypass_save_filetypes` or show it from `no_restore_cmds`.
 - If a layout will not load, back up the script and companions before trying a manual restore. To test outside the plugin, use `:source` only with trusted scripts. Resolve errors before running `:AutoSession enable`.
 - To isolate editor integrations, set `close_filetypes_on_save` or supply `close_unsupported_windows` with `preserve_filetypes` and `preserve_buftypes`. For language server conflicts, `lsp_stop_on_restore = true` stops clients before non-startup restores.
@@ -496,22 +579,16 @@ TYPES                                       *auto-session-configuration-types*
 ==============================================================================
 12. Development                                     *auto-session-development*
 
-Use Neovim 0.12 or later, Git, curl, Make and StyLua. The first test run
-installs test plugins under `.test`. Use a disposable checkout and isolated XDG
-directories.
+Start with the contributor guide
+<https://github.com/abhi-k9/auto-session/blob/main/CONTRIBUTING.md> for a clean
+checkout, isolated test runs and local help generation. The code walkthrough
+<https://github.com/abhi-k9/auto-session/blob/main/docs/architecture.md> traces
+a command through session naming, hooks and disk operations.
 
->sh
-    make test
-    make tests/delete_failure_spec.lua
-    make mini-tests
-    stylua --check lua scripts tests
-    nvim --clean --headless -l scripts/update_readme.lua
-<
-
-`make test` runs both the Plenary suite and the mini.test picker tests. Add a
-failing regression for each behavior change. Update option descriptions in
-`config.lua`, regenerate the README sections and rebuild `doc/auto-session.txt`
-with panvimdoc using the settings in `.github/workflows/docgen.yml`.
+From the repository root, `make tests/delete_failure_spec.lua` runs a focused
+regression and `make test` runs the Plenary and mini.test suites. After editing
+the README or option comments in `lua/auto-session/config.lua`, run `make docs`
+with panvimdoc installed as described in the guide.
 
 Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
 
