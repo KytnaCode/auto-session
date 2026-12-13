@@ -13,9 +13,7 @@ M.uv_git_watcher = nil
 ---@return string
 local function resolve_watch_path(cwd, towatch)
   local git_path = towatch:gsub("^%.git[/\\]", "")
-  local git_cmd =
-    string.format("git -C %s rev-parse --path-format=absolute --git-path %s", vim.fn.shellescape(cwd), git_path)
-  local out = vim.fn.systemlist(git_cmd)
+  local out = vim.fn.systemlist({ "git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-path", git_path })
 
   if vim.v.shell_error ~= 0 or not out[1] or out[1] == "" then
     return vim.fs.normalize(vim.fs.joinpath(cwd, towatch))
@@ -27,7 +25,7 @@ end
 function M.on_git_watch_event(cwd, current_branch)
   local new_branch = Lib.get_git_branch_name(cwd, Config.git_use_branch_name)
 
-  if new_branch == current_branch then
+  if not new_branch or not current_branch or new_branch == current_branch then
     return
   end
 
@@ -62,7 +60,7 @@ function M.on_git_watch_event(cwd, current_branch)
       else
         AutoSession.disable_auto_save()
         vim.notify(
-          "Session restore cancelled. Auto-save disabled.\nAfter saving your changes, run :SessionRestore\nto load the session for branch: "
+          "Session restore cancelled. Auto-save disabled.\nAfter saving your changes, run :AutoSession restore\nto load the session for branch: "
             .. new_branch
         )
       end
@@ -73,53 +71,50 @@ function M.on_git_watch_event(cwd, current_branch)
   end
 end
 
----Watch for git branch changes
----@param cwd string current working directory
----@param towatch string file to watch, should be something like .git/HEAD
-function M.start_watcher(cwd, towatch)
-  if M.uv_git_watcher then
-    M.uv_git_watcher:stop()
-    Lib.logger.debug("Git: stopped old watcher so we can start a new one")
-  end
-
-  M.uv_git_watcher = assert(uv.new_fs_event())
-  local current_branch = Lib.get_git_branch_name(cwd, Config.git_use_branch_name)
-  local watch_path = resolve_watch_path(cwd, towatch)
-
-  Lib.logger.debug("Git: starting watcher", { cwd, current_branch, watch_path })
-
-  -- Watch .git/HEAD to detect branch changes
-  M.uv_git_watcher:start(
-    watch_path,
-    {},
-    Lib.debounce(function(err)
-      if err then
-        vim.schedule(function()
-          Lib.logger.err("Error watching for git branch changes")
-        end)
-        return
-      end
-
-      vim.schedule(function()
-        M.on_git_watch_event(cwd, current_branch)
-
-        -- git often (always?) replaces .git/HEAD which can change the inode being
-        -- watched so we need to stop the current watcher and start another one to
-        -- make sure we keep getting future events
-        M.start_watcher(cwd, towatch)
-      end)
-    end, { ms = 100 })
-  )
-end
+local cancel_pending
 
 function M.stop_watcher()
-  if not M.uv_git_watcher then
-    return
+  if M.uv_git_watcher then
+    M.uv_git_watcher:stop()
+    M.uv_git_watcher:close()
+    M.uv_git_watcher = nil
+    cancel_pending()
+    cancel_pending = nil
   end
+end
 
-  M.uv_git_watcher:stop()
-  Lib.logger.debug("Git: stopped watcher")
-  M.uv_git_watcher = nil
+---Watch the repository HEAD, including worktrees and nested directories.
+---@param cwd string
+---@param towatch string
+function M.start_watcher(cwd, towatch)
+  M.stop_watcher()
+  local current_branch = Lib.get_git_branch_name(cwd, Config.git_use_branch_name)
+  local watch_path = resolve_watch_path(cwd, towatch)
+  local watcher = assert(uv.new_fs_event())
+  M.uv_git_watcher = watcher
+
+  local on_change
+  on_change, cancel_pending = Lib.debounce(function(err)
+    if watcher ~= M.uv_git_watcher then
+      return
+    end
+    if err then
+      Lib.logger.error("Error watching Git HEAD: " .. err)
+      M.stop_watcher()
+      return
+    end
+    M.on_git_watch_event(cwd, current_branch)
+    -- Git may replace the watched inode. A restore can already have
+    -- installed a different watcher, which must retain ownership.
+    if watcher == M.uv_git_watcher then
+      M.start_watcher(cwd, towatch)
+    end
+  end, { ms = 100 })
+  local _, err = watcher:start(watch_path, {}, on_change)
+  if err then
+    M.stop_watcher()
+    Lib.logger.debug("Could not watch Git HEAD: " .. err)
+  end
 end
 
 return M

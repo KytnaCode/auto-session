@@ -810,7 +810,11 @@ function Lib.get_git_branch_name(path, custom_fn)
     return custom_fn(path)
   end
 
-  local git_cmd = string.format("git%s rev-parse --abbrev-ref HEAD", path and (" -C " .. path) or "")
+  local git_cmd = { "git" }
+  if path then
+    vim.list_extend(git_cmd, { "-C", path })
+  end
+  vim.list_extend(git_cmd, { "rev-parse", "--abbrev-ref", "HEAD" })
 
   local out = vim.fn.systemlist(git_cmd)
   if vim.v.shell_error ~= 0 then
@@ -820,7 +824,7 @@ function Lib.get_git_branch_name(path, custom_fn)
   return out[1]
 end
 
----Adds the git branch name to the passwed in session name
+---Add the Git branch name to the session name
 ---@param session_name string session name to add the git branch to
 ---@param git_branch_name string|nil git branch name to use
 ---@param custom_tag string|nil custom tag to use, can't be used with legacy names
@@ -1021,16 +1025,28 @@ function Lib.close_ignored_filetypes(ignored_filetypes)
   end
 end
 
----Snacks (https://github.com/folke/snacks.nvim) debounce function
----@generic T
----@param fn T
+---Debounce a callback on the main loop. The second return value cancels
+---pending work and closes the timer when its owner goes away.
+---@param fn function
 ---@param opts? {ms?:integer}
----@return T
+---@return function run, function cancel
 function Lib.debounce(fn, opts)
-  local timer = uv.new_timer()
+  local timer = assert(uv.new_timer())
   local ms = opts and opts.ms or 20
-  return function()
-    timer:start(ms, 0, vim.schedule_wrap(fn))
+  local function run(...)
+    local args, count = { ... }, select("#", ...)
+    timer:start(
+      ms,
+      0,
+      vim.schedule_wrap(function()
+        if not timer:is_closing() then
+          fn(unpack(args, 1, count))
+        end
+      end)
+    )
+  end
+  return run, function()
+    timer:close()
   end
 end
 

@@ -232,6 +232,7 @@ describe("The git config", function()
         watcher.path = path
       end,
       stop = function() end,
+      close = function() end,
     }
 
     local uv_new_fs_event = uv.new_fs_event
