@@ -402,42 +402,42 @@ function Lib.is_named_session(session_file_name)
   return not session_file_name:find("^/.*")
 end
 
----When saving a session file, we may save an additional <filename>x.vim file
----with custom user commands. This function returns false if it's one of those files
----@param session_path string The file (full path) being considered
----@return boolean True if the file is a session file, false otherwise
+---Read a bounded prefix, even for long lines of serialized extra data.
+---Return nil on failure so callers never mistake an unreadable file for extra commands.
+---@return boolean? native
+function Lib.is_native_session(path)
+  local stat = uv.fs_stat(path)
+  if not stat or stat.type ~= "file" then
+    return nil
+  end
+  local fd = uv.fs_open(path, "r", 0)
+  if not fd then
+    return nil
+  end
+  local header = uv.fs_read(fd, 128, 0)
+  uv.fs_close(fd)
+  return header and header:match("^%s*let%s+SessionLoad%s*=%s*1%f[%D]") ~= nil
+end
+
+-- A name ending in x.vim can also be another layout's extra commands.
+local function session_stat(path)
+  if not vim.endswith(path, ".vim") then
+    return nil
+  end
+  local stat = uv.fs_stat(path)
+  if not stat or stat.type ~= "file" then
+    return nil
+  end
+  if vim.endswith(path, "x.vim") and not Lib.is_native_session(path) then
+    return nil
+  end
+  return stat
+end
+
+---@param session_path string Full filename, including the .vim suffix
+---@return boolean
 function Lib.is_session_file(session_path)
-  -- if it's a directory, don't include
-  if vim.fn.isdirectory(session_path) ~= 0 then
-    return false
-  end
-
-  -- An interrupted save can leave a staging file behind.
-  if session_path:match("%.auto%-session%-%d+%-%d+$") then
-    return false
-  end
-
-  -- if it's a shada file, don't include it
-  if string.find(session_path, "%.vim%.shada$") then
-    return false
-  end
-
-  -- if it's a file that doesn't end in x.vim, include
-  if not string.find(session_path, "x%.vim$") then
-    return true
-  end
-
-  -- the file ends in x.vim, make sure it has SessionLoad on the first line
-  local file = io.open(session_path, "r")
-  if not file then
-    Lib.logger.debug("Could not open file: " .. session_path)
-    return false
-  end
-
-  local first_line = file:read("*line")
-  file:close()
-
-  return first_line and string.find(first_line, "SessionLoad") ~= nil
+  return session_stat(session_path) ~= nil
 end
 
 ---Decodes the contents of session_control_file_path as a JSON object and returns it.
@@ -463,60 +463,49 @@ function Lib.load_session_control_file(session_control_file_path)
   return json --[[@as table]]
 end
 
----Returns the name of the latest session. Uses session name instead of filename
----to handle conversion from legacy sessions
----@param session_dir string The session directory to look for sessions in
----@return string|nil the name of the latest session, if there is one
-function Lib.get_latest_session(session_dir)
-  if not session_dir then
-    return nil
+local function decode_filename(file)
+  if Lib.is_legacy_file_name(file) then
+    return (Lib.legacy_unescape_session_name(file):gsub("%.vim$", ""))
   end
-
-  local latest_session = { session_path = nil, last_edited = 0 }
-
-  for _, session_name in ipairs(vim.fn.readdir(session_dir)) do
-    local session = session_dir .. session_name
-    local last_edited = vim.fn.getftime(session)
-
-    if last_edited > latest_session.last_edited and Lib.is_session_file(session) then
-      latest_session.session_name = session_name
-      latest_session.last_edited = last_edited
-    end
-  end
-
-  if not latest_session.session_name then
-    return nil
-  end
-
-  return Lib.escaped_session_name_to_session_name(latest_session.session_name)
+  return Lib.escaped_session_name_to_session_name(file)
 end
 
----complete_session is used by the vimscript command for session name/path completion.
----@param session_dir string The session directory look in
----@return table
-function Lib.complete_session_for_dir(session_dir, arg_lead, _, _)
-  -- Lib.logger.debug("CompleteSessions: ", { ArgLead, CmdLine, CursorPos })
-  local session_files = vim.fn.glob(session_dir .. "*", true, true)
-  local session_names = {}
+local function newer(a, b)
+  return a.sec > b.sec or (a.sec == b.sec and a.nsec > b.nsec)
+end
 
-  for _, path in ipairs(session_files) do
-    -- don't include extra user command files, aka *x.vim
-    local file_name = vim.fn.fnamemodify(path, ":t:r")
-    Lib.logger.debug(file_name)
-    if Lib.is_session_file(session_dir .. file_name) then
-      local name
-      if Lib.is_legacy_file_name(file_name) then
-        name = Lib.legacy_unescape_session_name(file_name)
-      else
-        name = Lib.unescape_session_name(file_name)
-      end
-      table.insert(session_names, name)
+---Return the most recently written layout, ignoring metadata and companion files.
+---@param session_dir string
+---@return string?
+function Lib.get_latest_session(session_dir)
+  if not session_dir or vim.fn.isdirectory(session_dir) == 0 then
+    return nil
+  end
+  local latest, time
+  for _, file in ipairs(vim.fn.readdir(session_dir)) do
+    local stat = session_stat(vim.fs.joinpath(session_dir, file))
+    if stat and (not time or newer(stat.mtime, time)) then
+      latest, time = file, stat.mtime
     end
   end
+  return latest and decode_filename(latest)
+end
 
-  return vim.tbl_filter(function(item)
-    return item:match("^" .. arg_lead)
-  end, session_names)
+---Complete literal prefixes, including characters such as "[" and "%".
+---@return string[]
+function Lib.complete_session_for_dir(session_dir, arg_lead)
+  local names = {}
+  if vim.fn.isdirectory(session_dir) == 1 then
+    for _, file in ipairs(vim.fn.readdir(session_dir)) do
+      if Lib.is_session_file(vim.fs.joinpath(session_dir, file)) then
+        local name = decode_filename(file)
+        if vim.startswith(name, arg_lead) then
+          table.insert(names, name)
+        end
+      end
+    end
+  end
+  return names
 end
 
 ---Converts a glob pattern to a Lua pattern for matching
@@ -757,33 +746,25 @@ function Lib.flatten_table_and_split_strings(input)
   return output
 end
 
----Returns the list of files in a directory, sorted by modification time
----@param dir string the directory to list
----@return table The filenames, sorted by modification time
-function Lib.sorted_readdir(dir)
-  -- Get list of files
-  local files = vim.fn.readdir(dir)
-
-  -- Create a table with file names and modification times
-  local file_times = {}
-  for _, file in ipairs(files) do
-    local full_path = dir .. "/" .. file
-    local mod_time = vim.fn.getftime(full_path)
-    table.insert(file_times, { name = file, time = mod_time })
+---Sort newest first. Pass a stat function to filter out non-session files.
+---@return string[]
+function Lib.sorted_readdir(dir, stat_file)
+  stat_file = stat_file or uv.fs_stat
+  local files, times = {}, {}
+  for _, name in ipairs(vim.fn.readdir(dir)) do
+    local stat = stat_file(vim.fs.joinpath(dir, name))
+    if stat then
+      times[name] = stat.mtime
+      table.insert(files, name)
+    end
   end
-
-  -- Sort the table based on modification times (most recent first)
-  table.sort(file_times, function(a, b)
-    return a.time > b.time
+  table.sort(files, function(a, b)
+    if times[a].sec == times[b].sec and times[a].nsec == times[b].nsec then
+      return a < b
+    end
+    return newer(times[a], times[b])
   end)
-
-  -- Extract just the file names from the sorted table
-  local sorted_files = {}
-  for _, file in ipairs(file_times) do
-    table.insert(sorted_files, file.name)
-  end
-
-  return sorted_files
+  return files
 end
 
 ---@class SessionEntry
@@ -813,19 +794,15 @@ function Lib.get_session_list(sessions_dir)
     return {}
   end
 
-  local files = Lib.sorted_readdir(sessions_dir)
+  local files = Lib.sorted_readdir(sessions_dir, session_stat)
 
   -- Lazily require Config to avoid circular dependencies
   local Config = require("auto-session.config")
   local shorten_paths = Config.session_lens and Config.session_lens.shorten_paths ~= false
 
-  local session_entries = vim.tbl_map(function(file_name)
+  return vim.tbl_map(function(file_name)
     local session_name
     local display_name_component
-
-    if not Lib.is_session_file(sessions_dir .. file_name) then
-      return nil
-    end
 
     -- an annotation about the session, added to display_name after any path processing
     local annotation = ""
@@ -857,19 +834,12 @@ function Lib.get_session_list(sessions_dir)
       annotation_component = annotation,
       display_name = display_name,
       file_name = file_name,
-      path = sessions_dir .. file_name,
+      path = vim.fs.joinpath(sessions_dir, file_name),
     }
   end, files)
-
-  -- Filter out nil entries (files that didn't pass is_session_file check)
-  local filtered_session_entries = vim.tbl_filter(function(entry)
-    return entry ~= nil
-  end, session_entries)
-
-  return filtered_session_entries
 end
 
----Get the name of the altnernate session stored in the session control file
+---Get the name of the alternate session stored in the session control file
 ---@return string|nil name of the alternate session, suitable for calls to LoadSession
 function Lib.get_alternate_session_name(session_control_conf)
   if not session_control_conf then
@@ -968,42 +938,70 @@ function Lib.combine_session_name_with_git_and_tag(session_name, git_branch_name
   return combined_session_name
 end
 
----Delete sessions that have access times older than purge_days_old old
----@param session_dir string The session directory to look for sessions in
----@param purge_older_than_minutes string in minutes, e.g. 14400, delete sessions older than 10 days ago
----@return string # json encoded string of escaped session filenames removed
-function Lib.purge_old_sessions(session_dir, purge_older_than_minutes)
-  local epoch = os.time()
-  local garbage_collect_seconds = purge_older_than_minutes * 60
-  local scan_dir = assert(vim.uv.fs_scandir(session_dir))
-  local out = {}
-
-  if purge_older_than_minutes == 0 or garbage_collect_seconds == 0 then
+---Run in a libuv worker. Only native scripts determine expiry. Never follow
+---symlinks or remove a companion before its primary has been removed.
+---@param session_dir string Session directory with a trailing separator
+---@param minutes number
+---@return string JSON array of removed session filenames
+function Lib.purge_old_sessions(session_dir, minutes)
+  if minutes <= 0 then
     return "[]"
   end
+  -- Workers have a separate Lua state and cannot capture module upvalues.
+  local fs = vim.uv
+  local scan = fs.fs_scandir(session_dir)
+  if not scan then
+    return "[]"
+  end
+  local cutoff = os.time() - minutes * 60
+  local removed = {}
 
-  local file = vim.uv.fs_scandir_next(scan_dir)
-  while file do
-    local abs_path = session_dir .. file
-    ---@diagnostic disable-next-line: missing-parameter, param-type-not-match
-    local fd = vim.uv.fs_open(abs_path, "r", 0) --[[@as integer]]
-    ---@diagnostic disable-next-line: missing-parameter
-    local stat = vim.uv.fs_fstat(fd)
-    if stat and stat["atime"] then
-      local atime = stat["atime"]["sec"]
-      assert(vim.uv.fs_close(fd))
-      local age = epoch - atime
-      -- print("file: " .. abs_path .. " age: " .. age)
-      if age > garbage_collect_seconds then
-        assert(vim.uv.fs_unlink(abs_path))
-        table.insert(out, file)
-      end
-
-      file = vim.uv.fs_scandir_next(scan_dir)
+  local function regular(path)
+    local stat = fs.fs_lstat(path)
+    if stat and stat.type == "file" then
+      return stat
     end
   end
 
-  return vim.json.encode(out)
+  local function native(path)
+    local fd = fs.fs_open(path, "r", 0)
+    if not fd then
+      return nil
+    end
+    local header = fs.fs_read(fd, 128, 0)
+    fs.fs_close(fd)
+    return header and header:match("^%s*let%s+SessionLoad%s*=%s*1%f[%D]") ~= nil
+  end
+
+  local function unchanged(path, before)
+    local now = regular(path)
+    return now and now.ino == before.ino and now.dev == before.dev and now.size == before.size
+      and now.mtime.sec == before.mtime.sec and now.mtime.nsec == before.mtime.nsec
+  end
+
+  while true do
+    local name = fs.fs_scandir_next(scan)
+    if not name then
+      break
+    end
+    local path = session_dir .. name
+    local stat = name:match("%.vim$") and regular(path)
+    if stat and stat.atime.sec < cutoff and native(path) then
+      local extra = path:gsub("%.vim$", "x.vim")
+      local shada = path .. ".shada"
+      local commands, history = regular(extra), regular(shada)
+      if unchanged(path, stat) and fs.fs_unlink(path) then
+        table.insert(removed, name)
+        if commands and native(extra) == false and unchanged(extra, commands) and not fs.fs_lstat(path) then
+          fs.fs_unlink(extra)
+        end
+        if history and unchanged(shada, history) and not fs.fs_lstat(path) then
+          fs.fs_unlink(shada)
+        end
+      end
+    end
+  end
+  return #removed == 0 and "[]" or vim.json.encode(removed)
 end
 
 ---Checks to see if there are only empty/unnamed buffers left
