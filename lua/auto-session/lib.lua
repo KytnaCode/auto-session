@@ -873,16 +873,23 @@ function Lib.scan_expired(session_dir, minutes)
 end
 
 ---Revalidate each candidate. A failed unlink must not abort the scan.
-function Lib.purge_old_sessions(session_dir, minutes, candidates)
+function Lib.purge_candidates(session_dir, minutes, candidates)
   local storage = require("auto-session.storage")
   local cutoff = os.time() - minutes * 60
   local removed = {}
-  for _, name in ipairs(candidates or vim.json.decode(Lib.scan_expired(session_dir, minutes))) do
+  for _, name in ipairs(candidates) do
     local ok, deleted = pcall(storage.expire, session_dir .. name, cutoff)
     if ok and deleted then
       table.insert(removed, name)
     end
   end
+  return removed
+end
+
+---Synchronous entry point. Keep the original JSON result for callers.
+function Lib.purge_old_sessions(session_dir, minutes)
+  local candidates = vim.json.decode(Lib.scan_expired(session_dir, minutes))
+  local removed = Lib.purge_candidates(session_dir, minutes, candidates)
   return #removed == 0 and "[]" or vim.json.encode(removed)
 end
 

@@ -1,6 +1,5 @@
 ---@diagnostic disable: undefined-field
 local TL = require("tests/test_lib")
-local stub = require("luassert.stub")
 
 describe("Setting purge_after_minutes", function()
   local as = require("auto-session")
@@ -33,27 +32,14 @@ describe("Setting purge_after_minutes", function()
     local file_time = vim.fn.getftime(TL.named_session_path)
     assert.is_true(file_time < current_time - (old_session * 24 * 60 * 60) + 60) -- Add 60 seconds tolerance
 
-    -- Hook into decode to capture when function finishes
-    local json_decode = vim.json.decode
-    local purge_finished = false
-    stub(vim.json, "decode", function(str)
-      -- session control also uses json functions so we're only looking for json returned by
-      -- Lib.purge_old_sessions
-      if str == '["' .. TL.named_session_name .. '.vim"]' then
-        purge_finished = true
-      end
-      return json_decode(str)
-    end)
-
-    -- Now purge old sessions
+    -- Simulate a new startup with no active session. Observe the actual
+    -- deletion so this test does not depend on the worker message format.
+    vim.v.this_session = ""
+    as.manually_named_session = false
     as.start()
-
-    vim.wait(1000, function()
-      return purge_finished
-    end)
-
-    -- Revert the stub
-    vim.json.decode:revert()
+    assert.True(vim.wait(2000, function()
+      return vim.uv.fs_lstat(TL.named_session_path) == nil
+    end))
 
     -- The named session should be deleted, but the default session should remain
     assert.equals(1, vim.fn.filereadable(TL.default_session_path))

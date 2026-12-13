@@ -20,7 +20,7 @@ end
 
 -- Follow primary links like :mksession! unless explicitly disabled.
 -- Companions always use the logical name and may never be symlinks.
-local function destination(path, opts)
+function M.check_destination(path, opts)
   if opts.follow_symlinks == false then
     return path, writable(path)
   end
@@ -126,7 +126,7 @@ end
 local function publish(save, file, target, opts, clear)
   local path = save.path
   Storage.locked(path, function()
-    local dest, existing = destination(path, opts)
+    local dest, existing = M.check_destination(path, opts)
     assert(dest == target, "Session target changed: " .. path)
     assert(not Storage.conflicting_layout(path), "Overlapping session files: " .. path)
     local extra, shada = Storage.extra_path(path), path .. ".shada"
@@ -162,7 +162,7 @@ function M.save(path, opts, clear, companions)
   local previous = vim.v.this_session
   local save = { path = path, published = false }
   local ok, err = pcall(function()
-    local target, stat = destination(path, opts)
+    local target, stat = M.check_destination(path, opts)
     -- Native writes suppress nested events, e.g. during VimLeavePre.
     local events = opts.nested_events or vim.fn.state("x") == ""
     if events and vim.fn.exists("##SessionWritePre") == 1 then

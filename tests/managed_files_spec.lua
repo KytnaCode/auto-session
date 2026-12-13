@@ -156,6 +156,67 @@ describe("Companion ownership", function()
     assert.same({ "let g:owner = 1" }, vim.fn.readfile(extra))
   end)
 
+  it("refuses to retire metadata when the primary rename fails", function()
+    config.companion_files[1].clear_on_save = true
+    local rename = uv.fs_rename
+    uv.fs_rename = function(from, to)
+      if to == path then
+        return nil, "injected rename failure"
+      end
+      return rename(from, to)
+    end
+    local result = session.save_session("work")
+    uv.fs_rename = rename
+    assert.False(result)
+    assert.False(events[1].published)
+    assert.same({ "old" }, vim.fn.readfile(notes))
+    assert.same({ "let g:owner = 1" }, vim.fn.readfile(extra))
+    assert.True(session.save_session("work"))
+    assert.is_nil(uv.fs_lstat(notes))
+  end)
+
+  it("skips active, busy and recently accessed files from a stale expiry scan", function()
+    assert.True(session.save_session("work"))
+    local old = os.time() - 3600
+    assert(uv.fs_utime(path, old, old))
+    local candidates = vim.json.decode(lib.scan_expired(dir, 10))
+    assert.same({ "work.vim" }, candidates)
+    assert.same({}, lib.purge_candidates(dir, 10, candidates))
+    vim.v.this_session = ""
+    local storage = require("auto-session.storage")
+    storage.locked(dir .. "workxx.vim", function()
+      assert.same({}, lib.purge_candidates(dir, 10, candidates))
+    end)
+    assert(uv.fs_utime(path, os.time(), os.time()))
+    assert.same({}, lib.purge_candidates(dir, 10, candidates))
+    assert.same({ "old" }, vim.fn.readfile(notes))
+    assert.True(lib.is_complete_session(path, true))
+  end)
+
+  if vim.fn.has("win32") == 0 then
+    it("checks the primary before closing UI and respects companion modes", function()
+      assert.True(session.save_session("work"))
+      assert(uv.fs_chmod(path, 292))
+      local prepared = false
+      config.pre_save_cmds = {
+        function()
+          prepared = true
+        end,
+      }
+      assert.False(session.save_session("work"))
+      assert.False(prepared)
+      assert(uv.fs_chmod(path, 384))
+      assert(uv.fs_chmod(extra, 384))
+      assert.True(session.save_session("work"))
+      assert.equals(384, uv.fs_lstat(extra).mode % 512)
+      assert(uv.fs_chmod(extra, 256))
+      config.save_extra_cmds = {}
+      assert.False(session.save_session("work"))
+      assert.True(events[2].published)
+      assert.same({ "let g:owner = 2" }, vim.fn.readfile(extra))
+    end)
+  end
+
   it("rejects unsafe and reserved suffixes at setup", function()
     for _, suffix in ipairs({ "", ".a/b", ".a\\b", ".a.vim", ".SHADA", "../x", ".txt:stream" }) do
       assert.has_error(function()

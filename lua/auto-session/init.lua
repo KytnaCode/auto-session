@@ -549,16 +549,30 @@ function AutoSession.start()
   if Config.purge_after_minutes then
     local dir, minutes = AutoSession.get_root_dir(), Config.purge_after_minutes
     local work = vim.uv.new_work(Lib.scan_expired, function(candidates)
-      vim.schedule(function()
-        local expired = vim.json.decode(candidates --[[@as string]])
-        local purged_sessions = vim.json.decode(Lib.purge_old_sessions(dir, minutes, expired))
-        if not vim.tbl_isempty(purged_sessions) then
+      if not candidates then
+        return
+      end
+      local expired = vim.json.decode(candidates --[[@as string]])
+      -- Revalidate in small batches so an old session directory cannot
+      -- monopolize the editor during startup.
+      local first = 1
+      local function purge_batch()
+        local last = math.min(first + 15, #expired)
+        local removed = Lib.purge_candidates(dir, minutes, vim.list_slice(expired, first, last))
+        if #removed > 0 then
           Lib.logger.info(
             "Deleted old sessions:\n"
-              .. table.concat(vim.tbl_map(Lib.escaped_session_name_to_session_name, purged_sessions), "\n")
+              .. table.concat(vim.tbl_map(Lib.escaped_session_name_to_session_name, removed), "\n")
           )
         end
-      end)
+        first = last + 1
+        if first <= #expired then
+          vim.schedule(purge_batch)
+        end
+      end
+      if #expired > 0 then
+        vim.schedule(purge_batch)
+      end
     end)
     work:queue(dir, minutes)
   end
@@ -659,6 +673,12 @@ local function save(ctx, opts)
   local path = vim.fn.fnamemodify(dir .. filename, ":p")
   ctx.path = path
   assert(not Storage.conflicting_layout(path), "Session name conflicts with an extra-command file: " .. path)
+  local options = type(Config.atomic_save) == "table" and Config.atomic_save or {}
+  if Config.atomic_save then
+    -- Reject an unsafe destination before window cleanup. Publication
+    -- checks again under the lock after arbitrary hooks have run.
+    require("auto-session.atomic").check_destination(path, options)
+  end
   local manual = Config.single_session_mode or filename ~= get_session_file_name(nil)
   if not prepare_save(name, ctx.is_autosave) then
     return false
@@ -683,7 +703,6 @@ local function save(ctx, opts)
     AutoSession.manually_named_session = manual
   end
   if Config.atomic_save then
-    local options = type(Config.atomic_save) == "table" and Config.atomic_save or {}
     local clear = {}
     for _, item in ipairs(Config.companion_files or {}) do
       local policy = item.clear_on_save
@@ -1048,11 +1067,7 @@ function AutoSession.delete_session_file(session_path, session_name)
 
   -- Only successful removal changes editor state. Match full paths so
   -- deleting the same basename in another session root is harmless.
-  local active = vim.v.this_session
-  if
-    active ~= ""
-    and vim.fs.normalize(active, { expand_env = false }) == vim.fs.normalize(path, { expand_env = false })
-  then
+  if Storage.is_active(path) then
     vim.v.this_session = ""
     AutoSession.manually_named_session = false
     if Config.auto_save then

@@ -41,7 +41,10 @@ end
 function M.conflicting_layout(path)
   local extra = M.extra_path(path)
   local entry, _, code = uv.fs_lstat(extra)
-  if entry and (entry.type ~= "file" or Lib.is_native_session(extra) ~= false) or not entry and code ~= "ENOENT" then
+  if not entry and code ~= "ENOENT" then
+    return true
+  end
+  if entry and (entry.type ~= "file" or Lib.is_native_session(extra) ~= false) then
     return true
   end
   if Lib.has_extra_suffix(path) then
@@ -94,8 +97,9 @@ local function snapshot(path)
     add(path .. item.suffix)
   end
   local extra = M.extra_path(path)
-  if Lib.is_native_session(extra) == false then
-    add(extra)
+  add(extra)
+  if files[extra] and Lib.is_native_session(extra) ~= false then
+    files[extra] = nil
   end
   return files
 end
@@ -133,9 +137,18 @@ function M.delete(path, before_delete)
   end)
 end
 
+function M.is_active(path)
+  local active = vim.v.this_session
+  return active ~= ""
+    and vim.fs.normalize(active, { expand_env = false }) == vim.fs.normalize(path, { expand_env = false })
+end
+
 -- A scan is only a hint. Check age again before reading the header (which
 -- can update atime). Skip busy sessions instead of delaying startup.
 function M.expire(path, cutoff)
+  if M.is_active(path) then
+    return false
+  end
   return M.locked(path, function()
     local stat = M.entry(path)
     if stat and stat.type == "file" and stat.atime.sec < cutoff and Lib.is_native_session(path) then
