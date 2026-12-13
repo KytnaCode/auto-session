@@ -2,7 +2,7 @@ local config = require("auto-session.config")
 local Lib = require("auto-session.lib")
 
 -- Ensure config.options.session_lens and session_control are initialized for helpers
-config.setup({ session_lens = { session_control = { control_dir = "/tmp/auto-session-test/" } } })
+config.setup({ session_lens = { session_control = { control_dir = vim.fn.tempname() .. "/" } } })
 
 local function stub_session_file(name, content)
   local path = config.options.session_lens.session_control.control_dir .. name .. ".vim"

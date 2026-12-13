@@ -49,36 +49,26 @@ M.default_session_control_path = M.session_control_dir .. M.default_session_cont
 M.named_session_name = "mysession"
 M.named_session_path = M.session_dir .. M.named_session_name .. ".vim"
 
-function M.fileHasString(file_path, string)
-  if vim.fn.has("win32") == 1 then
-    -- Have to make sure it's windows' native find (and not MinGW's find), so we use specify SystemRoot
-    -- This is necessary to make it work for the GH action
-    return vim.fn
-      .system('findstr /c:"' .. string .. '" "' .. (file_path:gsub("/", "\\")) .. '" | %SystemRoot%\\system32\\find /c /v ""')
-      :gsub("%s+", "") ~= "0"
+function M.fileHasString(path, text)
+  for _, line in ipairs(vim.fn.readfile(path)) do
+    if line:find(text, 1, true) then
+      return true
+    end
   end
-  return vim.fn.system('grep -c "' .. string .. '" "' .. file_path .. '"'):gsub("%s+", "") ~= "0"
+  return false
 end
 
-function M.sessionHasFile(session_path, file)
-  if vim.fn.has("win32") == 1 then
-    -- Have to make sure it's windows' native find (and not MinGW's find), so we use specify SystemRoot
-    -- This is necessary to make it work for the GH action
-    return vim.fn
-      .system(
-        'findstr badd "'
-          .. (session_path:gsub("/", "\\"))
-          .. '" | findstr /c:"'
-          .. file
-          .. '" | %SystemRoot%\\system32\\find /c /v ""'
-      )
-      :gsub("%s+", "") == "1"
+function M.sessionHasFile(path, file)
+  local count = 0
+  for _, line in ipairs(vim.fn.readfile(path)) do
+    if line:find("badd ", 1, true) and line:gsub("\\", "/"):find(file:gsub("\\", "/"), 1, true) then
+      count = count + 1
+    end
   end
-  return vim.fn.system('grep badd "' .. session_path .. '" | grep -c "' .. file .. '"'):gsub("%s+", "") == "1"
+  return count == 1
 end
 
 function M.assertSessionHasFile(session_path, file)
-  -- requires ripgrep
   ---@diagnostic disable-next-line: undefined-field
   assert.equals(true, M.sessionHasFile(session_path, file))
 end
@@ -95,12 +85,15 @@ function M.clearSessionFilesAndBuffers()
   vim.cmd("silent %bw")
 end
 
----Cross platform delete all files in directory
+---Only remove generated files within the test directory.
 function M.clearSessionFiles(dir)
-  if vim.fn.has("win32") == 1 then
-    pcall(vim.fn.system, "del /Q " .. (dir .. "*.vim .vim"):gsub("/", "\\"))
-  else
-    pcall(vim.fn.system, "rm -rf " .. dir .. "*.vim .vim")
+  if vim.fn.isdirectory(dir) == 0 then
+    return
+  end
+  for _, name in ipairs(vim.fn.readdir(dir)) do
+    if name:match("%.vim$") or name:match("%.vim%.shada$") or name == M.default_session_control_name then
+      vim.fn.delete(vim.fs.joinpath(dir, name))
+    end
   end
 end
 

@@ -4,7 +4,7 @@ local TL = require("tests/test_lib")
 local custom_session_dir = "/tests/custom_sessions/"
 
 TL.clearSessionFilesAndBuffers()
-TL.clearSessionFiles(custom_session_dir)
+TL.clearSessionFiles(vim.fn.getcwd() .. custom_session_dir)
 
 describe("A custom session dir config", function()
   -- Get path that requires expanding

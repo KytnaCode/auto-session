@@ -1,13 +1,6 @@
 ---@diagnostic disable: undefined-field
 local TL = require("tests/test_lib")
 
--- Cross platform delete of leftover shada files from the shada describe blocks
-local function clear_shada_files()
-  for _, file in ipairs(vim.fn.glob(TL.session_dir .. "*.shada", false, true)) do
-    vim.fn.delete(file)
-  end
-end
-
 describe("The save_and_restore_shada config", function()
   require("auto-session").setup({
     save_and_restore_shada = true,
@@ -55,7 +48,6 @@ describe("The default config", function()
   require("auto-session").setup({})
 
   TL.clearSessionFilesAndBuffers()
-  clear_shada_files()
 
   it("does not save a .shada file for the session when disabled", function()
     vim.cmd("e " .. TL.test_file)
