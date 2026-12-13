@@ -3,16 +3,18 @@ local Config = require("auto-session.config")
 
 local uv = vim.uv
 
------------ Setup ----------
-
+-- Commands, autocmds and pickers converge here. The auto_* functions
+-- apply policy before calling the same operations exposed to Lua users.
+-- See docs/architecture.md for traces through this module and its helpers.
 ---@mod auto-session.api API
 local AutoSession = {}
 
----Tracks the arguments nvim was launched with. Will be set to nil if a session is restored
+-- Capture argv before file explorers can rewrite it. A sourced session takes
+-- over the workspace, so restore_session_file then drops these startup filters.
 local launch_argv = nil
 
----Setup function for AutoSession
----@param config AutoSession.Config|nil Config for auto session
+---Configure the plugin before VimEnter. Autocmds are registered only once.
+---@param config? AutoSession.Config
 function AutoSession.setup(config)
   if vim.fn.has("nvim-0.12") == 0 then
     error("auto-session requires Neovim 0.12 or newer", 2)
@@ -38,7 +40,6 @@ function AutoSession.setup(config)
 
   require("auto-session.autocmds").setup_autocmds()
 
-  -- save argv
   launch_argv = vim.fn.argv()
   Lib.logger.debug("Saving argv at setup: " .. vim.inspect(launch_argv))
 end
@@ -66,8 +67,8 @@ end
 ---@param use_cwd? boolean Whether to force using current working directory (ignoring manually named sessions)
 ---@return string session_name The determined session name for the given parameters and current state
 local function get_session_name(legacy, use_cwd)
-  -- Sometimes we want to see what the default session name would be for the cwd, so
-  -- if this flag is set, we should ignore the manually named session
+  -- Unnamed saves follow an active manual session. Directory lookups
+  -- (including restore and delete without a name) explicitly bypass it.
   if not use_cwd and AutoSession.manually_named_session and vim.v.this_session and vim.v.this_session ~= "" then
     local session_name = Lib.escaped_session_path_to_session_name(vim.v.this_session)
     Lib.logger.debug("get_session_name - manually_named_session is true, session_name: " .. session_name)
@@ -105,9 +106,9 @@ local in_pager_mode = function()
   return vim.g.in_pager_mode == Lib._VIM_TRUE
 end
 
----Returns whether Auto restoring / saving is enabled for the args nvim was launched with
----@param is_save boolean Is this being called during saving or restoring
----@return boolean Whether to allow saving/restoring
+---File arguments may opt into autosave without opting into startup restore.
+---@param is_save boolean
+---@return boolean
 local function enabled_for_command_line_argv(is_save)
   is_save = is_save or false
 
@@ -155,9 +156,7 @@ local function enabled_for_command_line_argv(is_save)
 end
 
 local in_headless_mode = function()
-  -- Allow testing in headless mode
-  -- In theory, we could mock out vim.api.nvim_list_uis but that was causing
-  -- downstream issues with nvim_list_wins
+  -- Plenary runs a real headless editor. Only the test harness sets this.
   if vim.env.AUTOSESSION_UNIT_TESTING then
     return false
   end
@@ -242,12 +241,11 @@ local function is_allowed_dir()
   return false
 end
 
----Gets the file name for a session name.
----If no filename is passed it, will generate one using the cwd and, if enabled, the git
----branchname.
----@param session_name string|nil The session name to use or nil
----@param legacy? boolean Generate a legacy filename (default: false)
----@return string Returns the escaped version of the name with .vim appended.
+---Encode a logical name as a basename, including the .vim extension.
+---A missing name always means the directory here. Resolve manual saves first.
+---@param session_name? string
+---@param legacy? boolean Use the previous filename encoding for lookup
+---@return string
 local function get_session_file_name(session_name, legacy)
   if not session_name or session_name == "" then
     session_name = get_session_name(legacy, true) -- Use cwd to determine session name
@@ -297,10 +295,9 @@ local function auto_save_conditions_met()
   return true
 end
 
----Quickly checks if a session file exists for the current working directory.
----This is useful for starter plugins which don't want to display 'restore session'
----unless a session for the current working directory exists.
----@return boolean True if a session exists for the cwd
+---Check current and legacy filenames for dashboard actions. A readable
+---script can still fail validation when restored.
+---@return boolean
 function AutoSession.session_exists_for_cwd()
   local session_file = get_session_file_name(nil)
   if vim.fn.filereadable(AutoSession.get_root_dir() .. session_file) ~= 0 then
@@ -312,8 +309,8 @@ function AutoSession.session_exists_for_cwd()
   return vim.fn.filereadable(AutoSession.get_root_dir() .. session_file) ~= 0
 end
 
----Function called by auto_session to trigger auto_saving sessions, for example on VimExit events.
----@return boolean True if a session was saved
+---Apply filters, creation policy and empty-session cleanup before saving.
+---@return boolean saved False also covers skipped saves and empty-session deletion.
 function AutoSession.auto_save_session()
   if not auto_save_conditions_met() then
     Lib.logger.debug("Auto save conditions not met")
@@ -357,9 +354,8 @@ function AutoSession.auto_save_session()
 end
 
 ---@private
----Gets the root directory of where to save the sessions.
----By default this resolves to `vim.fn.stdpath "data" .. "/sessions/"`
----@param with_trailing_separator? boolean whether to include the trailing separator. A few places (e.g. telescope picker) don't expect a trailing separator (Defaults to true)
+---Return the configured session directory, created on first access.
+---@param with_trailing_separator? boolean Defaults to true
 ---@return string
 function AutoSession.get_root_dir(with_trailing_separator)
   if with_trailing_separator == nil then
@@ -437,11 +433,12 @@ function AutoSession.copy_session_file(source, name)
   return true
 end
 
----Calls a hook to get any user/extra commands and if any, saves them to *x.vim
----@param session_path string The path of the session file to save the extra params for
----@param session_name string The name of the session being saved
----@param check_current? fun()
----@return boolean True if extra commands were written or no stale file remains
+---Collect commands and serialized data before changing the companion.
+---A successful empty result removes stale commands from a previous save.
+---@param session_path string Path to the primary script
+---@param session_name string Logical name passed to collectors
+---@param check_current? fun() Recheck atomic write ownership after callbacks
+---@return boolean
 local function save_extra_cmds(session_path, session_name, check_current)
   local data, failed = AutoSession.run_cmds("save_extra", session_name)
   if failed then
@@ -450,11 +447,9 @@ local function save_extra_cmds(session_path, session_name, check_current)
   end
   local extra_file = extra_path(session_path)
 
-  -- data is a table of strings or tables, one for each hook function
-  -- need to combine them all here into a single table of strings
+  -- A collector may return one multiline string or a list of commands.
   local data_to_write = Lib.flatten_table_and_split_strings(data)
 
-  -- get any extra data to save
   if Config.save_extra_data then
     local extra_data = Config.save_extra_data(session_name)
     if extra_data then
@@ -481,9 +476,8 @@ local function save_extra_cmds(session_path, session_name, check_current)
 end
 
 ---@private
----Restores extra data saved to the extra cmds file. Should only be called by nvim
----when reading the extra cmds file. Should not be called manually
----@param extra_data any
+---Entry point used by generated x.vim files. Older saved layouts also call it.
+---@param extra_data string
 function AutoSession.restore_extra_data(extra_data)
   if Config.restore_extra_data then
     local session_name = Lib.escaped_session_path_to_session_name(vim.v.this_session)
@@ -491,11 +485,11 @@ function AutoSession.restore_extra_data(extra_data)
   end
 end
 
----Autosave before switching to a different session. Restore options apply
----only to the selected session, never to the outgoing save.
+---Picker switch. A different directory key triggers a best-effort autosave.
+---A false save result still allows the restore. Only the restore receives opts.
 ---@param session_name string
 ---@param opts? RestoreOpts
----@return boolean
+---@return boolean restored
 function AutoSession.autosave_and_restore(session_name, opts)
   local cwd_session_name = Lib.escaped_session_name_to_session_name(get_session_file_name(nil))
   if cwd_session_name ~= session_name then
@@ -508,6 +502,8 @@ function AutoSession.autosave_and_restore(session_name, opts)
   return AutoSession.restore_session(session_name, opts)
 end
 
+-- Picker history records successful restores. Saving alone must not rotate
+-- the alternate session, even when autosave runs during a picker switch.
 local function write_to_session_control_json(session_file_name)
   local control_dir = Config.session_lens.session_control.control_dir
   local control_file = Config.session_lens.session_control.control_filename
@@ -549,14 +545,13 @@ local function write_to_session_control_json(session_file_name)
   vim.fn.writefile({ json_to_save }, session_control_file_path)
 end
 
----Function called by AutoSession when automatically restoring a session. Calls
----no_restore only if not in startup mode as startup may try to restore
----several different ways
----@param session_name? string An optional session to load
----@param is_startup? boolean|nil Is this autorestore happening on startup
----@return boolean boolean returns whether restoring the session was successful or not.
+---Apply automatic restore policy. Startup owns the no_restore notification
+---because it may try another candidate after this function returns false.
+---@param session_name? string
+---@param is_startup? boolean
+---@return boolean restored
 function AutoSession.auto_restore_session(session_name, is_startup)
-  -- WARN: should this be checking is_allowed_dir as well?
+  -- allowed_dirs restricts autosave. suppressed_dirs applies in both directions.
   if is_enabled() and auto_restore() and not suppress_session(session_name) then
     local opts = {
       show_message = Config.show_auto_restore_notif,
@@ -576,9 +571,8 @@ function AutoSession.auto_restore_session(session_name, is_startup)
 end
 
 ---@private
----Called at VimEnter to start AutoSession
----Will call auto_restore_session_at_vim_enter and also purge sessions (if enabled)
----@return boolean # Was a session restored
+---Run startup restore before queuing age-based cleanup in a libuv worker.
+---@return boolean restored
 function AutoSession.start()
   if not Config.enabled then
     return false
@@ -605,16 +599,10 @@ function AutoSession.start()
 end
 
 ---@private
----Called at VimEnter (after Lazy is done) to see if we should automatically restore a session
----If launched with a single directory parameter and Config.args_allow_single_directory is true, pass
----that in as the session_dir. Handles both 'nvim .' and 'nvim some/dir'
----Also make sure to call no_restore if no session was restored
----@return boolean # Was a session restored
+---A single directory argument targets that directory. With no arguments,
+---try the current directory and, optionally, the most recent session.
+---@return boolean restored
 function AutoSession.auto_restore_session_at_vim_enter()
-  -- launch_argv is captured during setup as that happens before `VimEnter` which
-  -- is important because some plugins (.e.g. NvimTree) rewrite the arguments before
-  -- we get to see them
-
   local restore_allowed_for_argv = enabled_for_command_line_argv(false)
 
   -- Is there exactly one argument and is it a directory?
@@ -674,14 +662,15 @@ function AutoSession.auto_restore_session_at_vim_enter()
 end
 
 ---@class SaveOpts
----@field show_message boolean|nil Should messages be shown
----@field is_autosave boolean|nil True if this is part of an auto-save
+---@field show_message? boolean Show a success notification (default true)
+---@field is_autosave? boolean Honor pre_save vetoes for automatic saves
 
----Saves a session to the dir specified in the config. If no optional
----session name is passed in, it uses the cwd as the session name
----@param session_name? string|nil Optional session name
----@param opts? SaveOpts save options
----@return boolean
+---Save the given name, active manual session or current directory, in that order.
+---With atomic_save, a companion error can return false after the script changed.
+---Direct Neovim commands and user callbacks may also raise errors.
+---@param session_name? string Logical name without filename encoding
+---@param opts? SaveOpts
+---@return boolean saved
 function AutoSession.save_session(session_name, opts)
   opts = opts or {}
   local session_dir = AutoSession.get_root_dir()
@@ -708,9 +697,8 @@ function AutoSession.save_session(session_name, opts)
   end
 
   local was_manual = AutoSession.manually_named_session
-  -- If we have a current session name and it's different than the one for
-  -- the cwd, we know it's a manually named session. We track that so we
-  -- can write to that session on exit
+  -- Keep a manual name for subsequent autosaves. A veto or failed atomic
+  -- write before publication restores the previous naming mode.
   if session_name then
     local cwd_escaped_session_name = get_session_file_name(nil)
 
@@ -737,6 +725,8 @@ function AutoSession.save_session(session_name, opts)
   end
 
   Lib.logger.debug("save_session writing session to: " .. session_path)
+  -- Both writers update companions only after the main script is visible.
+  -- An atomic rename protects the script alone. There is no multi-file rollback.
   local function companions(check_current)
     if Config.save_and_restore_shada then
       vim.cmd("wshada! " .. Lib.escape_string_for_vim(session_path) .. ".shada")
@@ -768,7 +758,6 @@ function AutoSession.save_session(session_name, opts)
 
   AutoSession.run_cmds("post_save", session_name)
 
-  -- session_name might be nil (e.g. when using cwd), unescape escaped_session_name instead
   Lib.logger.debug("Saved session: " .. Lib.unescape_session_name(escaped_session_name))
   if opts.show_message == nil or opts.show_message then
     vim.notify("Saved session: " .. Lib.get_session_display_name(escaped_session_name))
@@ -778,14 +767,15 @@ function AutoSession.save_session(session_name, opts)
 end
 
 ---@class RestoreOpts
----@field show_message boolean|nil Should messages be shown
----@field is_autorestore boolean|nil True if this is part of an auto-restore (startup, cwd, git)
----@field is_startup_autorestore boolean|nil True if this is specifically a startup auto-restore
+---@field show_message? boolean Show restore notifications (default true)
+---@field is_autorestore? boolean Honor pre_restore vetoes for automatic restores
+---@field is_startup_autorestore? boolean Skip LSP shutdown during startup
 
----Restores a session from the passed in directory. If no optional session name
----is passed in, it uses the cwd as the session name
----@param session_name? string|nil Optional session name
----@param opts? RestoreOpts|nil restore options
+---Load the given logical name or the current directory. A legacy match
+---can be renamed before restore_session_file sources the script.
+---@param session_name? string
+---@param opts? RestoreOpts
+---@return boolean restored
 function AutoSession.restore_session(session_name, opts)
   local session_dir = AutoSession.get_root_dir()
   Lib.logger.debug("restore_session start", { session_dir, session_name })
@@ -803,9 +793,8 @@ function AutoSession.restore_session(session_name, opts)
   if vim.fn.filereadable(session_path) ~= 1 then
     Lib.logger.debug("restore_session session does not exist: " .. session_path)
 
-    -- NOTE: This won't work for legacy window session names containing dashes because
-    -- information was lost (i.e. was the dash part of the original path or was it
-    -- a path separator).
+    -- The old Windows format used dashes for path separators. A literal
+    -- dash in a legacy name makes the original path ambiguous.
     local legacy_escaped_session_name = get_session_file_name(session_name, true)
     local legacy_session_path = session_dir .. legacy_escaped_session_name
 
@@ -857,10 +846,10 @@ function AutoSession.restore_session(session_name, opts)
   return restored
 end
 
----Handles errors on restore. Will ignore fold errors but will pop a notification for all other
----errors and return false, which will disable auto-save
----@param error_msg string error message
----@return boolean enable_auto_save Return false to disable auto-saving, true to leave it on
+---Tolerate known fold and help errors. Other source errors disable autosave
+---so a partially restored layout cannot replace the saved session on exit.
+---@param error_msg string
+---@return boolean keep_auto_save
 function AutoSession.default_restore_error_handler(error_msg)
   -- Ignore fold errors as discussed in https://github.com/rmagatti/auto-session/issues/409
   if error_msg then
@@ -930,16 +919,12 @@ function AutoSession.restore_session_file(session_path, opts)
       end
     end
   end
-  -- Vim cmds require escaping any % with a \ but we don't want to do that
-  -- for direct filesystem operations (like in save_extra_cmds_new) so we
-  -- that here, as late as possible and only for this operation
+  -- Keep the filesystem path literal. Only Ex arguments need fnameescape.
   local vim_session_path = Lib.escape_string_for_vim(session_path)
   local cmd = "source " .. vim_session_path
 
-  -- Set restore_in_progress here so we won't also try to save/load the session if
-  -- cwd_change_handling = true and the session contains a cd command
-  -- The session file will also set SessionLoad so we'll check that too but feels
-  -- safer to have our own flag as well, in case the vim flag changes
+  -- Sourcing a layout can run :cd. Suppress recursive save/restore even
+  -- for custom scripts that never set Neovim's g:SessionLoad marker.
   AutoSession.restore_in_progress = true
 
   if Config.git_auto_restore_on_branch_change then
@@ -962,7 +947,8 @@ function AutoSession.restore_session_file(session_path, opts)
   ---@diagnostic disable-next-line: param-type-not-match
   local success, result = pcall(vim.cmd, "silent " .. cmd)
 
-  -- normal restore failed, source again but with silent! to restore as much as possible
+  -- A silent! retry may recover part of the layout. Keep the original
+  -- failure for the error handler, which decides whether autosave is safe.
   if not success and Config.continue_restore_on_error then
     Lib.conditional_buffer_wipeout(Config.preserve_buffer_on_restore)
     vim.cmd("silent clearjumps")
@@ -983,7 +969,7 @@ function AutoSession.restore_session_file(session_path, opts)
 
   if not success then
     ---@cast result string
-    ---@type fun(error_msg:string): disable_auto_save:boolean
+    ---@type fun(error_msg:string): keep_auto_save:boolean
     local error_handler = type(Config.restore_error_handler) == "function" and Config.restore_error_handler
       or AutoSession.default_restore_error_handler
     if not error_handler(result) then
@@ -1009,9 +995,9 @@ function AutoSession.restore_session_file(session_path, opts)
   return true
 end
 
----Deletes a session from the config session dir. If no optional session name
----is passed in, it uses the cwd as the session name
----@param session_name? string|nil Optional session name
+---Delete the named or current-directory session, including legacy filenames.
+---@param session_name? string
+---@return boolean deleted Whether the primary script was removed
 function AutoSession.delete_session(session_name)
   local session_dir = AutoSession.get_root_dir()
   Lib.logger.debug("delete_session start", { session_dir, session_name })
@@ -1045,6 +1031,8 @@ function AutoSession.delete_session(session_name)
   return AutoSession.delete_session_file(session_path, Lib.get_session_display_name(escaped_session_name))
 end
 
+-- Compare a fresh lstat with the snapshot taken before pre_delete. This
+-- detects replacements during callbacks but does not lock the path.
 local function same_version(a, b)
   return a
     and b
@@ -1087,6 +1075,8 @@ function AutoSession.delete_session_file(session_path, session_name)
     return false
   end
 
+  -- Only successful removal changes editor state. Match full paths so
+  -- deleting the same basename in another session root is harmless.
   local active = vim.v.this_session
   if
     active ~= ""
@@ -1100,6 +1090,8 @@ function AutoSession.delete_session_file(session_path, session_name)
     end
   end
 
+  -- Companions are best effort. Another editor may already have recreated
+  -- the primary or replaced a companion since we took the snapshots.
   if commands and Lib.is_native_session(extra) == false and not uv.fs_lstat(path) then
     remove_companion(extra, commands)
   end
@@ -1134,8 +1126,8 @@ function AutoSession.delete_picker()
   require("auto-session.pickers.select").open_delete_picker()
 end
 
---- Legacy API functions ---
---- Remove at some point, 6 months?
+-- Deprecated Lua entry points for existing configurations. New callers
+-- should use the snake_case functions above. See tests/legacy_api_spec.lua.
 
 function AutoSession.SaveSession(session_name, show_message)
   vim.notify("SaveSession() is deprecated, use save_session()")

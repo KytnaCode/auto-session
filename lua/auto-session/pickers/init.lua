@@ -40,6 +40,8 @@ function M.open_session_picker()
   end
 end
 
+-- Resolve on first access (including :checkhealth), after optional plugins
+-- have had a chance to load. Cache both fields for the rest of this process.
 return setmetatable(M, {
   __index = function(table, key)
     if (key == "picker" or key == "picker_name") and not rawget(table, key) then

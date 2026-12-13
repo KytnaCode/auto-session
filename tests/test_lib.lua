@@ -1,9 +1,8 @@
 local asLib = require("auto-session.lib")
 local M = {}
 
--- This disables the headless check inside autosession
--- I couldn't find a good way to mock out the calls to make this unnecessary
--- without creating more problems
+-- Real headless launches skip automatic session management. Enable it
+-- only inside test processes so startup and exit policies can be exercised.
 vim.fn.setenv("AUTOSESSION_UNIT_TESTING", "1")
 
 function M.escapeSessionName(session_name)
@@ -12,7 +11,7 @@ end
 
 function M.legacyEscapeSessionName(session_name)
   if vim.fn.has("win32") == 1 then
-    -- Hardcoded implementation from Lib
+    -- Derive expected legacy paths independently of the plugin encoder.
     local temp = session_name:gsub(":", "++")
     if not vim.o.shellslash then
       temp = temp:gsub("\\", "-")
@@ -32,7 +31,7 @@ M.tests_base_dir = "tests"
 M.test_file = M.tests_base_dir .. "/test_files/test.txt"
 M.other_file = M.tests_base_dir .. "/test_files/other.txt"
 
--- This is set in minimal.lua to be auto-session/.test/...
+-- scripts/minimal_init.lua points stdpath("data") inside this checkout.
 M.session_dir = vim.fn.expand(vim.fn.stdpath("data") .. "/sessions/")
 
 M.session_control_dir = vim.fn.stdpath("data") .. "/auto_session/"

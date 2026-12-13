@@ -4,7 +4,7 @@ local AutoSession = require("auto-session")
 
 local M = {}
 
----Calls lib function for completing session names with session dir
+---Share literal name completion across current and legacy commands.
 local function complete_session(arg_lead, cmd_line, cursor_pos)
   return Lib.complete_session_for_dir(AutoSession.get_root_dir(), arg_lead, cmd_line, cursor_pos)
 end
@@ -38,19 +38,16 @@ local function setup_dirchanged_autocmds()
         scope = vim.v.event.scope,
       })
 
-      -- Don't want to save session if dir change was triggered
-      -- by a window change. This will corrupt the session data,
-      -- mixing the two different directory sessions
+      -- A window switch can change the effective directory without a user
+      -- :cd. Saving here could mix buffers from two projects.
       if vim.v.event.changed_window then
         return
       end
 
       if AutoSession.restore_in_progress or vim.g.SessionLoad then
         Lib.logger.debug("DirChangedPre: restore_in_progress/vim.g.SessionLoad is true, ignoring this event")
-        -- NOTE: We don't call the cwd_changed_hook here
-        -- I think that's probably the right choice because I assume that event is mostly
-        -- for preparing sessions for save/restoring but we don't want to do that when we're
-        -- already restoring a session
+        -- A :cd inside a sourced layout belongs to the current restore.
+        -- Running the outgoing hooks here would start a second transition.
         return
       end
 
@@ -76,18 +73,13 @@ local function setup_dirchanged_autocmds()
       end
 
       if AutoSession.restore_in_progress or vim.g.SessionLoad then
-        -- NOTE: We don't call the cwd_changed_hook here (or in the other case below)
-        -- I think that's probably the right choice because I assume that event is mostly
-        -- for preparing sessions for save/restoring but we don't want to do that when we're
-        -- already restoring a session
+        -- Mirror the DirChangedPre guard for the incoming side of :cd.
         Lib.logger.debug("DirChangedPre: restore_in_progress/vim.g.SessionLoad is true, ignoring this event")
         return
       end
 
-      -- If we're restoring a session with a terminal, we can get an
-      -- "Invalid argument: buftype=terminal" error when restoring the
-      -- session directly in this callback. To workaround, we schedule
-      -- the restore for the next run of the event loop
+      -- Restoring a terminal inside DirChanged can raise E474 for
+      -- buftype=terminal. Let the directory transition finish first.
       vim.schedule(function()
         -- Saving a layout does not save edits. A restore wipes buffers,
         -- and a later exit could overwrite the incoming project instead.
@@ -288,12 +280,11 @@ function M.setup_autocmds()
       end
 
       if not Config.lazy_support then
-        -- If auto_restore_lazy_delay_enabled is false, just restore the session as normal
         AutoSession.start()
         return
       end
 
-      -- Not in pager mode, auto_restore_lazy_delay_enabled is true, check for Lazy
+      -- Defer startup only while the lazy.nvim UI is actually visible.
       local ok, lazy_view = pcall(require, "lazy.view")
       if not ok then
         -- No Lazy, load as usual
@@ -332,7 +323,6 @@ function M.setup_autocmds()
     -- Helper to delay loading the session if the Lazy.nvim window is open
     vim.api.nvim_create_autocmd("WinClosed", {
       callback = function(event)
-        -- If we we're in pager mode or we have no Lazy window, bail out
         if vim.g.in_pager_mode or not lazy_view_win then
           return
         end
@@ -347,8 +337,8 @@ function M.setup_autocmds()
 
         -- Clear lazy_view_win so we stop processing future WinClosed events
         lazy_view_win = nil
-        -- Schedule restoration for the next pass in the event loop to time for the window to close
-        -- Not doing this could create a blank buffer in the restored session
+        -- Wait for the Lazy window to finish closing so it does not leave
+        -- a blank buffer in the restored layout.
         vim.schedule(function()
           AutoSession.start()
         end)

@@ -8,11 +8,10 @@ local Lib = {
 
 local uv = vim.uv
 
----Returns the current session name. For an automatically generated session name, it
----will just be the same as vim.fn.getcwd(). For a named session, it will be the name
----without .vim
----@param tail_only? boolean Only return the last part of a path based session name
----@return string The current session name
+---Format the active layout for a statusline. Branch and tag annotations
+---are display text. Use a SessionEntry's session_name for commands instead.
+---@param tail_only? boolean Show just the final path component before annotations
+---@return string
 function Lib.current_session_name(tail_only)
   tail_only = tail_only or false
   -- get the filename without the extension
@@ -39,9 +38,8 @@ function Lib.is_empty_table(t)
   return next(t) == nil
 end
 
----Makes sure the directory ends in a slash
----Also creates it if necessary
----Falls back to vim.fn.stdpath "data" .. "/sessions/" if the directory is invalid for some reason
+---Expand and create the session directory. Callers append encoded basenames
+---directly, so the returned path must include its trailing separator.
 ---@param root_dir string The session root directory
 ---@return string The validated session root directory with a trailing path separator
 function Lib.validate_root_dir(root_dir)
@@ -50,8 +48,7 @@ function Lib.validate_root_dir(root_dir)
   if vim.fn.isdirectory(root_dir) == Lib._VIM_FALSE then
     vim.fn.mkdir(root_dir, "p")
 
-    -- NOTE: I don't think the code below will ever be triggered because the call to mkdir
-    -- above will throw an error if it can't make the directory
+    -- Check the result on disk. mkdir itself may raise on a permission error.
     if vim.fn.isdirectory(Lib.expand(root_dir)) == Lib._VIM_FALSE then
       local fallback = vim.fn.stdpath("data") .. "/sessions/"
       vim.cmd(
@@ -139,7 +136,7 @@ end
 local IS_WIN32 = vim.fn.has("win32") == Lib._VIM_TRUE
 
 -- Modified from: https://gist.github.com/liukun/f9ce7d6d14fa45fe9b924a3eed5c3d99
----Converts a character to it's hex representation
+---Convert one byte to a percent escape.
 ---@param c string The single character to convert
 ---@return string The hex representation of that character
 local char_to_hex = function(c)
@@ -155,10 +152,8 @@ function Lib.percent_encode(str)
   end
   str = str:gsub("\n", "\r\n")
 
-  -- Have to encode path separators for both unix and windows. also
-  -- encode the invalid windows characters and a few others for portabiltiy
-  -- This also works correctly with unicode characters (i.e. they are
-  -- not encoded)
+  -- Encode separators, spaces, percent signs and reserved filename characters
+  -- on every platform. Other bytes, including UTF-8 sequences, pass through.
   return (str:gsub("([/\\:*?\"'<>+ |%.%%])", char_to_hex))
 end
 
@@ -180,7 +175,7 @@ Lib.percent_decode = function(str)
 end
 
 ---Returns a string with path characters escaped. Works with both *nix and Windows
----This string is not escaped for use in Vim commands. For that, call Lib.escape_for_vim
+---For an Ex command, apply Lib.escape_string_for_vim to the final path as well.
 ---@param session_name string The session name to escape
 ---@return string The escaped string
 function Lib.escape_session_name(session_name)
@@ -195,7 +190,7 @@ function Lib.unescape_session_name(escaped_session_name)
 end
 
 ---Returns a string with path characters escaped. Works with both *nix and Windows
----This string is not escaped for use in Vim commands. For that, call Lib.escape_for_vim
+---For an Ex command, apply Lib.escape_string_for_vim to the final path as well.
 ---@param session_name string The string to escape, most likely a path to be used as a session_name
 ---@return string The escaped string
 function Lib.legacy_escape_session_name(session_name)
@@ -222,27 +217,20 @@ end
 ---@param file_name string The filename to look at
 ---@return boolean True if file_name is in the legacy format
 function Lib.is_legacy_file_name(file_name)
-  -- print(file_name)
   if IS_WIN32 then
     return file_name:match("^[%a]++") ~= nil
   end
 
-  -- if it's all alphanumeric, it's not
   if file_name:match("^[%w]+%.vim$") then
     return false
   end
 
-  -- print("does it start with %?: " .. file_name)
-
-  -- if it doesn't start with %, it's not
   if file_name:sub(1, 1) ~= "%" then
     return false
   end
 
-  -- print("is it url encoded?: " .. file_name)
-
-  -- check each characters after each % to make sure
-  -- they're hexadecimal
+  -- Unix legacy names replaced each slash with a bare percent sign. A
+  -- non-hex pair distinguishes those names from the current %HH encoding.
   for encoded in file_name:gmatch("%%..") do
     local hex = encoded:sub(2)
     if not hex:match("^%x%x$") then
@@ -260,12 +248,9 @@ function Lib.escape_string_for_vim(str)
   return vim.fn.fnameescape(str)
 end
 
--- NOTE: expand has the side effect of canonicalizing the path
--- separators on windows, meaning if it's a mix of \ and /, it
--- will come out of expand with all \ (or, if shellslash is on,
--- all /)
-
----Get the full path for the passed in path
+---Expand a configured path. On Windows this also normalizes separators
+---according to 'shellslash'. Directory filters use find_matching_directory
+---instead because expanding recursive globs here would walk the filesystem.
 ---@param file_or_dir string
 ---@return string
 function Lib.expand(file_or_dir)
@@ -316,10 +301,9 @@ function Lib.close_unsupported_windows(opts)
   end
 end
 
----Convert a session file name to a session_name that can be passed to SessionRestore/Delete.
----Although, those commands should also take a session name ending in .vim
----@param escaped_session_name string The session file name. It should not have a path component
----@return string session_name The session name, suitable for display or passing to other cmds
+---Decode a current-format basename for use with restore_session or delete_session.
+---@param escaped_session_name string Encoded basename with its .vim extension
+---@return string session_name Logical name including any branch and tag
 function Lib.escaped_session_name_to_session_name(escaped_session_name)
   return (Lib.unescape_session_name(escaped_session_name):gsub("%.vim$", ""))
 end
@@ -331,12 +315,10 @@ function Lib.escaped_session_path_to_session_name(escaped_session_path)
   return Lib.escaped_session_name_to_session_name(vim.fn.fnamemodify(escaped_session_path, ":t"))
 end
 
----Get the session displayname as a table of components. Index 1 will always be the session
----name (but not file name) with any annotations coming after (like git branch)
----@param escaped_session_name string The session file name. It should not have a path component
----@return table The session name components
+---Keep the label separate from the path so pickers can shorten just the path.
+---@param escaped_session_name string Encoded session basename
+---@return string[] Base name followed by an optional annotation
 function Lib.get_session_display_name_as_table(escaped_session_name)
-  -- session name contains a |, split on that and get git branch
   local session_name = Lib.escaped_session_name_to_session_name(escaped_session_name)
   local splits = vim.split(session_name, "|")
 
@@ -355,8 +337,8 @@ function Lib.get_session_display_name_as_table(escaped_session_name)
   return { splits[1], "(" .. table.concat(suffix, ", ") .. ")" }
 end
 
----Convert a session file name to a display name The result cannot be used with commands
----like SessionRestore/SessionDelete as it might have additional annotations (like a git branch)
+---Build a human-readable label. It can include annotations and is unsuitable
+---as a lookup key for restore or delete.
 ---@param escaped_session_name string The session file name. It should not have a path component
 ---@return string session_display_name The session name suitable for display
 function Lib.get_session_display_name(escaped_session_name)
@@ -365,10 +347,10 @@ function Lib.get_session_display_name(escaped_session_name)
   return table.concat(splits, " ")
 end
 
----Returns if a session is a named session or not (i.e. from a cwd)
----@param session_file_name string The session_file_name. It should not have a path component
----@return boolean Whether the session is a named session (e.g. mysession.vim or one
----generated from a directory
+---Classify the decoded name by its absolute path prefix. Orphan cleanup
+---must skip manual names because they do not identify project directories.
+---@param session_file_name string Decoded session name
+---@return boolean
 function Lib.is_named_session(session_file_name)
   Lib.logger.debug("session_file_name: " .. session_file_name)
   if vim.fn.has("win32") == 1 then
@@ -413,14 +395,19 @@ function Lib.is_native_session(path)
   return (inspect_script(path, false))
 end
 
----Allow custom scripts on restore. Only newly generated sessions must be native.
+---Restore accepts custom scripts. The atomic writer sets require_native
+---because it expects fresh :mksession output with a complete footer.
+---@param path string
+---@param require_native? boolean
 ---@return boolean
 function Lib.is_complete_session(path, require_native)
   local native, complete = inspect_script(path, true)
   return complete and (not require_native or native == true)
 end
 
--- A name ending in x.vim can also be another layout's extra commands.
+-- Discovery, completion and latest-session lookup share this filter. Only
+-- ambiguous x.vim names require opening the file to check the native header.
+-- Full restore validation is separate so listing stays inexpensive.
 local function session_stat(path)
   if not vim.endswith(path, ".vim") then
     return nil
@@ -493,6 +480,8 @@ function Lib.get_latest_session(session_dir)
 end
 
 ---Complete literal prefixes, including characters such as "[" and "%".
+---@param session_dir string
+---@param arg_lead string
 ---@return string[]
 function Lib.complete_session_for_dir(session_dir, arg_lead)
   local names = {}
@@ -674,12 +663,12 @@ function Lib.sorted_readdir(dir, stat_file)
 end
 
 ---@class SessionEntry
----@field session_name string
----@field display_name_component string
----@field annotation_component string
----@field display_name string
----@field file_name string
----@field path string
+---@field session_name string Decoded lookup key for restore_session
+---@field display_name_component string Unshortened name or directory without annotations
+---@field annotation_component string Display suffix for a branch, tag or legacy name
+---@field display_name string Picker label, possibly shortened
+---@field file_name string Encoded basename as discovered on disk
+---@field path string Path to the original script for file operations
 
 ---Replace the home directory in a path with ~
 ---@param path string The path to shorten
@@ -746,7 +735,8 @@ function Lib.get_session_list(sessions_dir)
 end
 
 ---Get the name of the alternate session stored in the session control file
----@return string|nil name of the alternate session, suitable for calls to LoadSession
+---@param session_control_conf SessionControl
+---@return string|nil name Decoded name for autosave_and_restore
 function Lib.get_alternate_session_name(session_control_conf)
   if not session_control_conf then
     Lib.logger.error("No session_control in config!")
@@ -831,14 +821,9 @@ function Lib.combine_session_name_with_git_and_tag(session_name, git_branch_name
     git_branch_name = ""
   end
 
-  -- NOTE: By including these in the session name, there's the possibility of a collision
-  -- with an actual directory named session_name|branch_name. Meaning, that if someone
-  -- created a session in session_name (while branch_name is checked out) and then also
-  -- went to edit in a directory literally called session_name|branch_name. the sessions
-  -- would collide. Obviously, that's not perfect but I think it's an ok price to pay to
-  -- get branch specific sessions and still have a cwd derived text key to identify sessions
-  -- that can be used everywhere, including :SessionRestore
-
+  -- The on-disk format uses name|branch|tag, with an empty branch slot
+  -- for a tag alone. A literal pipe in a name is ambiguous after decoding.
+  -- Changes must also account for existing files and picker labels.
   local combined_session_name = session_name .. "|" .. git_branch_name
 
   if custom_tag then
@@ -873,6 +858,8 @@ function Lib.purge_old_sessions(session_dir, minutes)
     end
   end
 
+  -- Keep this header test consistent with inspect_script above. The worker
+  -- cannot call Lib.is_native_session in the editor's Lua state.
   local function native(path)
     local fd = fs.fs_open(path, "r", 0)
     if not fd then

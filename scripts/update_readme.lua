@@ -1,3 +1,6 @@
+-- Run from the repository root with make readme. The markers in README.md
+-- delimit generated blocks. The annotated class ends at the next blank line,
+-- and the default options are copied from the literal table in config.lua.
 local uv = vim.uv
 
 local readme_path = "README.md"

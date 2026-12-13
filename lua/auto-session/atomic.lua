@@ -1,3 +1,5 @@
+-- Atomicity covers one session script. init.lua owns hook policy and writes
+-- companions through the callback passed to save. See tests/atomic_save_spec.lua.
 local uv = vim.uv
 local M = {}
 
@@ -13,6 +15,8 @@ local function destination(path)
 
   -- A writable directory can allow renaming over a read-only file.
   assert(stat.type == "file" and stat.nlink == 1, "Cannot replace linked or special file: " .. target)
+  -- 146 is octal 0222. A privileged process may report a file as writable
+  -- even if none of its Unix write bits are set.
   assert(vim.fn.filewritable(target) == 1 and bit.band(stat.mode, 146) ~= 0, "Read-only session: " .. target)
   return target, stat
 end
@@ -55,9 +59,12 @@ local function check_version(path, saved)
   )
 end
 
----@param path string Absolute session path
----@param companions fun(check_current: fun()): boolean
----@return boolean ok, boolean published, string? err
+---Stage and validate the script, then publish it with a same-filesystem rename.
+---@param path string Absolute logical session path, possibly a symlink
+---@param companions fun(check_current: fun()): boolean Recheck ownership after hooks
+---@return boolean ok True if the script and follow-up work both succeeded
+---@return boolean published True once rename succeeded, even on a later error
+---@return string? err
 function M.save(path, companions)
   local previous = vim.v.this_session
   local published = false
@@ -67,6 +74,7 @@ function M.save(path, companions)
     -- nvim_exec_autocmds would force nested events during VimLeavePre
     -- and DirChangedPre, where native :mksession suppresses them.
     local events = vim.fn.state("x") == ""
+    -- SessionWritePre is absent on Neovim 0.12.0.
     if events and vim.fn.exists("##SessionWritePre") == 1 then
       vim.api.nvim_exec_autocmds("SessionWritePre", { modeline = false })
     end
@@ -78,6 +86,8 @@ function M.save(path, companions)
     temp = file
     assert(uv.fs_close(fd))
     serialize(file)
+    -- :mksession sets v:this_session to the staging file. Keep the previous
+    -- identity until rename succeeds, then expose the logical path to hooks.
     vim.v.this_session = previous
 
     -- A hook or another editor may have changed the destination.
@@ -88,6 +98,8 @@ function M.save(path, companions)
       assert(existing.uid == version.uid and existing.gid == version.gid, "Session ownership would change: " .. path)
       assert(uv.fs_chmod(file, existing.mode % 512))
     end
+    -- After this point another editor may already be using the new script.
+    -- Never roll it back in response to a post event or companion failure.
     assert(uv.fs_rename(file, target))
     published = true
     vim.v.this_session = path

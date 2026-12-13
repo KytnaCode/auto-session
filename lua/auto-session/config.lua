@@ -93,6 +93,8 @@ local M = {}
 
 ---@alias HookCmd string|fun(...: any)
 
+-- scripts/update_readme.lua copies this table and the AutoSession.Config
+-- annotations above into README.md. Keep the defaults and types together.
 ---@type AutoSession.Config
 local defaults = {
   -- Saving / restoring
@@ -170,10 +172,10 @@ local defaults = {
 M.options = {}
 
 ---@type AutoSession.Config
----Used to show the user their config using the new names without the defaults
+---Explicit overrides after migration, shown in :checkhealth auto-session.
 M.options_without_defaults = {}
 
----Does the config have old names. Used to show a warning in the health check
+---Health checks use this flag to explain how to migrate older settings.
 M.has_old_config = false
 
 ---Set config options based on vim globals
@@ -363,12 +365,11 @@ function M.check(logger, show_full_message)
     M.session_lens.load_on_setup = false
   end
 
-  -- TODO: At some point, we should pop up a warning about old config if
-  -- M.has_old_config but let's make sure everything is working well before doing that
-
   return has_issues
 end
 
+-- Forward option reads and writes to the active table. Runtime changes such
+-- as :AutoSession disable must not change the defaults or the user's overrides.
 return setmetatable(M, {
   __index = function(_, key)
     if M.options == nil then

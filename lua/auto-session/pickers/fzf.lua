@@ -109,10 +109,8 @@ local function open_session_picker()
   local preview
 
   if Config.session_lens.previewer == "active_buffer" then
-    --- NOTE: I don't think fzf lets us set arbitrary file types on the previewer buf
-    --- so we special case active_buffer and subclass the builtin buffer_or_file
-
-    -- Subclass default buffer_or_file previewer
+    -- Pass the active file to fzf-lua's file previewer so it can infer
+    -- syntax from the filename. Other previews supply lines directly.
     local SessionPreviewer = require("fzf-lua.previewer.builtin").buffer_or_file:extend()
 
     -- Translate from session display name to session file name for preview

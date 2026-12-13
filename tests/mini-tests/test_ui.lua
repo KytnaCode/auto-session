@@ -189,11 +189,12 @@ local pickers = {
   { "telescope", "require('telescope').setup()" },
   { "snacks", "require('snacks').setup({picker = {enabled = true}})" },
 
-  -- need snacks to hook select otherwise it blocks the tests.
-  -- doing this let us test our select code
+  -- Snacks provides an interactive vim.ui.select so the child can accept
+  -- keystrokes without blocking the test runner.
   { "select", "require('snacks').setup({picker = {enabled = true}})" },
 }
 
+-- Installing fzf-lua alone is insufficient. Its picker runs the external binary.
 if vim.fn.executable("fzf") == 1 then
   table.insert(pickers, { "fzf", "require('fzf-lua').setup()" })
 end

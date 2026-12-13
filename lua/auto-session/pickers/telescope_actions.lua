@@ -35,6 +35,8 @@ end
 M.delete_session = function(prompt_bufnr)
   local action_state = require("telescope.actions.state")
   local current_picker = action_state.get_current_picker(prompt_bufnr)
+  -- Telescope keeps the selected row when this callback returns false.
+  -- Propagate delete_session_file's result so the user can retry in place.
   current_picker:delete_selection(function(selection)
     if selection then
       return AutoSession.delete_session_file(selection.path, selection.display())

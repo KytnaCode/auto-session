@@ -1,20 +1,15 @@
--- NOTE: I tried using lazy here but because plenary can spin up two sessions per
--- spec, it slowed things down quite a bit. I did look at using lazy's busted
--- support but it runs everything in one vim session. While that makes running
--- the tests fast, in introduced a lot of cross test issues. Since a lot of
--- what auto-session does is about startup, it makes sense to stick with
--- plenary to keep the tests clean and not fragile.
-
--- Keep all testing data in ./.test
+-- Plenary starts a fresh Neovim per spec file. Both test runners use
+-- these same directories, so run suites sequentially in one checkout.
+-- See CONTRIBUTING.md for the bootstrap command and troubleshooting.
 local root = vim.fn.fnamemodify("./.test", ":p")
 local plugin_root = ".test/plugins/"
 
--- set stdpaths to use .test
+-- Point stdpath() at the checkout before loading the plugin or test helpers.
 for _, name in ipairs({ "config", "data", "state", "cache" }) do
   vim.env[("XDG_%s_HOME"):format(name:upper())] = root .. name
 end
 
--- add all plugins to path
+-- Only scripts/lazy_init.lua runs lazy.nvim. Tests use the installed plugins directly.
 local uv = vim.uv
 local handle = uv.fs_scandir(vim.fn.expand(plugin_root))
 while handle do
@@ -31,5 +26,5 @@ end
 -- Add current directory to 'runtimepath' so we can load auto-session
 vim.cmd([[let &rtp.=','.getcwd()]])
 
--- make sure plenary is loaded
+-- Register Plenary commands for both the directory and single-file targets.
 require("plenary")

@@ -31,9 +31,9 @@ function M.on_git_watch_event(cwd, current_branch)
 
   Lib.logger.debug("Git: branch changed, cur: " .. current_branch .. ", new: " .. new_branch)
 
-  -- NOTE: Generating the session name this way won't work with named sessions but we
-  -- don't support named sessions + git branch names together anyway
-
+  -- HEAD already names the incoming branch. Build the outgoing directory
+  -- key from the captured branch so autosave cannot overwrite the new one.
+  -- Branch switching uses directory keys even if a manual session was open.
   if Config.auto_save then
     local custom_tag = Config.custom_session_tag and Config.custom_session_tag(cwd) or nil
     local session_name = Lib.combine_session_name_with_git_and_tag(cwd, current_branch, custom_tag, false)
@@ -71,6 +71,8 @@ function M.on_git_watch_event(cwd, current_branch)
   end
 end
 
+-- Each watcher owns its debounce timer. Stop both before switching roots,
+-- and ignore queued callbacks whose handle is no longer current.
 local cancel_pending
 
 function M.stop_watcher()

@@ -6,8 +6,7 @@ describe("The git config", function()
   local as = require("auto-session")
   local Lib = require("auto-session.lib")
   local c = require("auto-session.config")
-  -- NOTE: need to load the git module here because we change the directory later which
-  -- I think messes up the relative module load path. a bit of a hack but oh well
+  -- Load the module before :cd changes how relative runtime paths resolve.
   ---@diagnostic disable-next-line: unused-local
   local g = require("auto-session.git")
   local custom_git_branch_called = false
@@ -38,14 +37,6 @@ describe("The git config", function()
   local function runCmdAndPrint(cmd)
     ---@diagnostic disable-next-line: unused-local
     local result = vim.fn.system(cmd)
-    -- print("Command output:", result)
-    --
-    -- local lines = vim.split(result, "\n")
-    -- for _, line in ipairs(lines) do
-    --   print(line)
-    -- end
-    --
-    -- /otprint("Exit status:", vim.v.shell_error)
   end
 
   -- init repo and make a commit
@@ -61,13 +52,10 @@ describe("The git config", function()
   local branch_session_path = TL.session_dir .. TL.escapeSessionName(vim.fn.getcwd() .. "|main") .. ".vim"
 
   it("saves a session with the branch name", function()
-    -- vim.cmd ":SessionSave"
-
     as.auto_save_session()
 
     assert.equals(1, vim.fn.bufexists("test.txt"))
 
-    -- print(session_path)
     assert.equals(1, vim.fn.filereadable(branch_session_path))
 
     assert.equals(vim.fn.getcwd() .. " (branch: main)", Lib.current_session_name())
