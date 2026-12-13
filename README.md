@@ -83,7 +83,22 @@ Square brackets indicate optional arguments. Names can contain spaces. Use the f
 - `nvim .` or `nvim path/to/project` tries that directory. If no session loads and the directory differs from the working directory, autosave is disabled to protect the original workspace.
 - File arguments and multiple arguments skip automatic restore and save by default. Set `args_allow_files_auto_save` to `true` or a predicate to allow autosave. To skip automatic restore with any arguments, set `args_allow_single_directory = false`.
 - Piped input and ordinary headless runs skip automatic saves and restores. Manual commands and Lua calls remain available.
-- On exit, `auto_create = false` restricts autosave to existing sessions. With `auto_delete_empty_sessions = true`, leaving only empty, unnamed buffers can delete the active session.
+- On exit, `auto_create = false` restricts autosave to existing sessions. With the default `auto_delete_empty_sessions = true`, an editor with only blank, unmodified, unnamed listed buffers can delete its own unchanged layout. AutoSession skips cleanup when the target differs from the active path, another editor replaced the file or this editor cannot prove ownership.
+
+### Filter automatic saves and empty cleanup
+
+Use `should_autosave(name, empty)` for a policy that must run before either automatic action. The first argument is `nil` for the ordinary directory session or the logical name for a named session. The second argument tells you whether only blank buffers remain. Return exactly `true` to continue. A false or missing result, or a Lua error, skips the operation. Manual saves and explicit deletes remain available.
+
+```lua
+require("auto-session").setup({
+  should_autosave = function(name, empty)
+    -- Preserve the last useful layout and keep a named template unchanged.
+    return not empty and name ~= "template"
+  end,
+})
+```
+
+Keep this predicate free of side effects. A filtered request runs no save, completion or delete hooks. For a hook that prepares the UI only when writing a layout, use `pre_autosave_cmds`. Existing integrations that use a preparation hook to suppress saves should move the policy into `should_autosave` to cover empty cleanup too.
 
 ### Restarting Neovim
 
@@ -101,7 +116,8 @@ Merge these options into the existing `opts` or `setup` table. Choose the row th
 | --- | --- |
 | Require an existing session for autosave | `auto_create = false` |
 | Choose what to restore at startup, then save on exit | `auto_restore = false` |
-| Keep a saved layout after closing its final buffer | `auto_delete_empty_sessions = false` |
+| Keep a saved layout after closing its final buffer | `should_autosave = function(_, empty) return not empty end` |
+| Save an empty layout instead of deleting it | `auto_delete_empty_sessions = false` |
 | Turn off automatic saving and restoring | `auto_restore = false, auto_save = false` |
 
 With `auto_create = false`, create the first layout with `:AutoSession save`. With only `auto_restore = false`, exiting can still overwrite a previous layout.
@@ -154,6 +170,10 @@ For `work.vim`, Neovim automatically sources `workx.vim` if present. AutoSession
 
 `save_and_restore_shada = true` stores registers, marks and history in `work.vim.shada`. This sets `'shadafile'` to `NONE` to prevent automatic use of the global file.
 
+### Older session names
+
+When only an older filename exists, restore migrates the script, its extra commands, ShaDa and registered companions together. An occupied destination, an ambiguous neighboring layout or a filesystem without hard-link support stops automatic migration. Back up the directory, close other writers and inspect both sets of names. Resolve conflicting files before retrying. On filesystems without hard links, move each companion to the new name manually and move the script last. Keep private backups of executable command files.
+
 ### Atomic saves
 
 The default `atomic_save = false` uses `:mksession!` directly. It clears the argument list to avoid reopening closed files. An interruption during overwrite can leave an incomplete script.
@@ -179,8 +199,9 @@ require("auto-session").setup({
 
 ### Restore and cleanup
 
-AutoSession checks for empty scripts and incomplete native session markers before closing windows or running restore hooks. This check cannot detect every invalid command. Hand-written scripts remain supported. On a sourcing error, `continue_restore_on_error` controls a best-effort retry. The default error handler disables autosave for most errors to protect the original layout.
+AutoSession checks for empty scripts and incomplete native session markers before closing windows or running restore hooks. It checks the script and neighboring commands again after preparation and around sourcing. A change during cleanup can still leave a partial layout. This check cannot detect every invalid command. Hand-written scripts remain supported. On a sourcing error, `continue_restore_on_error` controls a best-effort retry. The default error handler disables autosave for most errors to protect the original layout.
 
+- A corrupt per-session ShaDa file stops restore before window cleanup. Back up the file, move it aside and retry. A failed restore after teardown starts disables autosave. Check the layout and unsaved edits before running `:AutoSession enable`.
 - To keep modified buffers, set `preserve_buffer_on_restore = function(buf) return vim.bo[buf].modified end`. While sourcing a layout with a preserved edit, AutoSession temporarily disables `'confirm'` so a silent prompt cannot accept a write. Neovim may refuse to re-edit that file. Review the draft before enabling autosave again.
 - Manual deletion and `purgeOrphaned` remove the main script first. If that fails, the companions and active identity stay intact. After success, cleanup attempts to remove unchanged companion files. Check removable drives and network mounts before purging orphaned directories.
 - `purge_after_minutes` is off by default. A positive value enables background cleanup at startup. For example, `14400` means ten days. Cleanup uses filesystem access times, which may be disabled or delayed. A background scan finds candidates. Cleanup skips the current session, busy names and symlinks. It only removes companions after deleting a native script. Expiry runs without delete hooks.
@@ -268,6 +289,23 @@ require("auto-session").setup({
 
 `published` reports whether the writer completed the primary write. Another editor can replace that version. With direct writes an interrupted overwrite can also damage a file even when the write failed.
 
+### Keep selected windows
+
+On automatic saves, `close_unsupported_windows` skips terminals, buffers with unsaved edits and files readable on disk. Its type lists add exemptions. The optional `preserve_window(win, buf)` predicate runs only for the remaining candidates. Return true to keep a particular pane. A thrown error aborts preparation. For example, to keep ordinary buffers and windows that your configuration marks explicitly, use
+
+```lua
+require("auto-session").setup({
+  close_unsupported_windows = {
+    preserve_buftypes = { "" },
+    preserve_window = function(win, buf)
+      return vim.w[win].keep_for_session == true or vim.b[buf].keep_for_session == true
+    end,
+  },
+})
+```
+
+The separate `close_filetypes_on_save` list applies to both manual and automatic saves and can still close an exempt pane. Both cleanup steps skip modified buffers. Session scripts store layouts, so save your edits before quitting.
+
 ### Quickfix example
 
 Save quickfix entries by file name because buffer numbers change across processes. Leave entries without a valid buffer unassociated with a file.
@@ -312,7 +350,7 @@ session.setup({
 })
 ```
 
-Registration covers explicit deletion, orphan cleanup, expiry and picker copy conflicts. Deletion skips links and files changed during a hook. Atomic saves refuse linked or non-regular metadata before notifying its owner. Suffixes must begin with a dot and contain only letters, digits, underscores, hyphens and dots. Paths, duplicates, `.shada` and names ending in `.vim` are rejected.
+Registration covers deletion, orphan cleanup, expiry, legacy migration and picker copy conflicts. Deletion skips links and files changed during a hook. Atomic saves refuse linked or non-regular metadata before notifying its owner. Suffixes must begin with a dot and contain only letters, digits, underscores, hyphens and dots. Paths, duplicates, `.shada` and names ending in `.vim` are rejected.
 
 To retire old metadata after an atomic replacement, add `clear_on_save = true` or a function that receives the session name and returns a boolean. The decision runs before writing. Cleanup runs after the script rename and before `SessionWritePost`. A custom owner remains responsible for the file contents and format.
 
@@ -321,7 +359,7 @@ For an existing synchronous `SessionWritePost` listener, wrap its final update i
 | Return value | What the listener should do |
 | --- | --- |
 | `true` | The callback ran. Do not repeat it. |
-| `false` | The session changed or the guarded update failed. Discard the pending update. |
+| `false` | The session changed or the guarded update failed. Discard the pending update. Completion reports `published = true` and `success = false`. |
 | `nil` | Outside an atomic post event, for example a native `:mksession`. Apply your usual policy. |
 
 
@@ -352,6 +390,7 @@ local defaults = {
   -- Saving / restoring
   enabled = true, -- Enable automatic session management
   auto_save = true, -- Save on exit
+  should_autosave = nil, -- Optional policy before empty-session deletion and save preparation
   atomic_save = false, -- Enable atomic replacement with true or an options table
   auto_restore = true, -- Restore on startup
   restart_wait_ms = 0, -- Opt in to waiting for the previous editor on :restart!
@@ -375,7 +414,7 @@ local defaults = {
   resolve_symlinks = false, -- Resolve directory names and single-directory launch arguments
 
   -- Deleting
-  auto_delete_empty_sessions = true, -- Delete the session on auto-save if only blank buffers remain
+  auto_delete_empty_sessions = true, -- Delete only the unchanged active layout when all listed buffers are blank
   purge_after_minutes = nil, -- Remove inactive native sessions at startup
 
   -- Saving extra data
@@ -435,6 +474,7 @@ local defaults = {
 ---Saving / restoring
 ---@field enabled? boolean
 ---@field auto_save? boolean
+---@field should_autosave? fun(name:string|nil, empty:boolean): boolean Return true to allow an automatic save or empty cleanup
 ---@field atomic_save? boolean|AutoSession.AtomicOptions
 ---@field auto_restore? boolean
 ---@field restart_wait_ms? integer
@@ -497,6 +537,11 @@ local defaults = {
 ---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
 ---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
 ---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---@class AutoSession.CloseUnsupportedWindowsOpts
+---@field preserve_filetypes? string[]
+---@field preserve_buftypes? string[]
+---@field preserve_window? fun(winid:integer, bufnr:integer): boolean Return true to keep a specific window
 ---
 ---@class AutoSession.Companion
 ---@field suffix string Literal extension appended to the full session filename

@@ -16,6 +16,13 @@ Start with the [isolated demo](../CONTRIBUTING.md#try-your-checkout-in-neovim) i
 
 The `auto_*` functions in `init.lua` decide **whether** automatic work should happen. The underlying `save_session`, `restore_session` and `delete_session` functions implement the operations. A manual command can succeed when an automatic attempt would be filtered out. Start debugging at the layer that made the decision.
 
+## Follow automatic empty cleanup
+
+1. `auto_save_session` applies the normal directory, argument, creation and filetype filters. If configured, `should_autosave(name, empty)` then decides whether to proceed. This check runs before save preparation or deletion. A negative decision emits no completion event.
+2. On a successful save, `remember` records the absolute path and script version before post-save hooks. The atomic writer captured this version under the publication lock. Direct writes can only sample the file after the native command returns. A successful restore records the version checked before sourcing.
+3. When only blank listed buffers remain, compare the requested target with both that record and `v:this_session`. A bare `:cd` can change the target without changing the active script. A second editor can replace a file at the same path.
+4. The shared deletion helper passes the recorded version to `Storage.delete`. It verifies ownership before the hooks and checks the active path and file version under the lock after the hooks. Missing proof leaves the layout alone. See [empty-session tests](../tests/empty_session_spec.lua), including the second editor that publishes before the first exits.
+
 ## Follow a delete
 
 Try `:AutoSession delete weekly notes` in the demo after saving that name. Read [delete_failure_spec.lua](../tests/delete_failure_spec.lua) beside the implementation.
@@ -61,7 +68,7 @@ Neovim treats `workx.vim` as the extra-command file for `work.vim`. It might als
 
 An unnamed save can follow a manually named session through `v:this_session`. Unnamed restore and delete look up the current directory. Keep that distinction when changing `get_session_name` or `get_session_file_name`.
 
-`save_session` rejects recursive calls, resolves the logical name and records the previous identity. Atomic saves check the target before any UI work. An eligible automatic save runs `pre_autosave_cmds` before closing unsupported windows. Both modes close configured filetypes and run `pre_save_cmds`. Returning `false` vetoes an automatic save. Errors in preparation or collection stop the operation.
+`save_session` rejects recursive calls, resolves the logical name and records the previous identity. Atomic saves check the target before any UI work. An eligible automatic save runs `pre_autosave_cmds` before closing unsupported windows. The unsupported-window pass applies type exemptions, then `preserve_window` to individual candidates. Recheck the window and buffer after the callback because closing one pane can replace another. Both save modes skip modified buffers when closing configured filetypes and run `pre_save_cmds`. See [window policy tests](../tests/preserve_window_spec.lua). Returning `false` vetoes an automatic save. Errors in preparation or collection stop the operation.
 
 Direct saves clear the argument list and invoke `:mksession!`. Atomic saves preserve the list and serialize to a separate file beside the destination. On failure the caller restores unpublished state and runs `save_failed_cmds` with the reentry guard still held. This allows UI cleanup even after a late veto. Filtered requests never enter this lifecycle. See [save_lifecycle_spec.lua](../tests/save_lifecycle_spec.lua).
 
@@ -82,14 +89,24 @@ The writer suppresses events on the temporary path and emits supported write eve
 1. Stage each file outside the lock. Another editor must be able to save while this one is serializing or waiting on a listener.
 2. Acquire the directory lock in [storage.lua](../lua/auto-session/storage.lua) only around the final checks and mutation. The lock key folds case and strips trailing x characters. This makes `work.vim`, `workx.vim` and `workxx.vim` share a lock because layouts and commands can overlap.
 3. Recheck the destination and neighboring layout before the primary rename. Snapshot the published file under the lock because rename can change its status-change time. The version comparison uses device, inode, length, modification time and status-change time. It does not use access time.
-4. Release before notifying write listeners. A synchronous metadata owner may acquire the lock briefly via `with_current_save`. Each built-in companion reacquires it after staging and checks both the published script and its own previous version. A stale writer discards its stage and skips the success hook.
+4. Release before notifying write listeners. A synchronous metadata owner may acquire the lock briefly via `with_current_save`. Each built-in companion reacquires it after staging and checks both the published script and its own previous version. A stale writer discards its stage and skips the success hook. A redirected `v:this_session` can leave the disk version unchanged. A rejected listener therefore also sets `listener_error` so the caller sees failure after publication.
 5. Every ordinary error unwinds the lock. Killing a writer in this short section may leave a lock directory. Multi-file crash recovery and coordination with programs that ignore these locks are outside the guarantee.
 
 [Atomic save tests](../tests/atomic_save_spec.lua) trace event order. [Concurrent save tests](../tests/concurrent_save_spec.lua) pause a second Neovim midway through a companion write. [Managed file tests](../tests/managed_files_spec.lua) cover stale listeners, permissions, metadata cleanup and failure after publication.
 
+### Legacy migration
+
+`Storage.migrate` locks both names in a stable order and handles shared locks once. It uses the same destination checks as picker copies. A command file already at the destination could run on restore even if the old layout never had any commands. Refuse every occupied slot, including registered suffixes.
+
+Link companions first and the layout last, then verify both sets of names. Hard links preserve permissions and fail if a name already exists. Removing the old primary commits the migration. On earlier errors, remove only unchanged links created by this attempt. Ordinary cleanup errors can leave duplicate names. A crash can strand locks or links, so inspect the directory before retrying. See [migration tests](../tests/legacy_companions_spec.lua).
+
 ### Restore
 
 `restore_session` resolves the name and handles legacy lookup. `restore_session_file` checks native script markers and conflicting paths before pre-restore hooks, optional LSP shutdown and buffer removal. Validation catches common truncation cases. It does not make scripts safe to execute. Only source trusted files.
+
+`restore_session_file` resolves the absolute path before calling hooks. It protects `load_layout` with `pcall` and clears `restore_in_progress` on return. `restore_guard` snapshots the script and its adjacent commands, including the absence of a command file. Revalidate after callbacks and before and after each source attempt. Keep locks out of user code. A writer can still change a path between a check and the next filesystem operation.
+
+The `started` flag separates an early veto from a potentially partial restore. Once set, a failure disables autosave, clears ownership and leaves branch watching stopped until a successful restore. Read ShaDa before clearing windows. Restore the previous `g:SessionLoad` marker even when the script throws. [Failure and retry tests](../tests/restore_safety_spec.lua) cover these transitions.
 
 During `:source`, `restore_in_progress` prevents a recursive directory switch. Neovim can also source the adjacent extra-command file. When modified buffers survive cleanup, `source_session` temporarily disables `confirm` around each protected source call to avoid silently writing a draft. [The draft test](../tests/restore_confirm_spec.lua) checks memory and disk separately. A `silent!` retry may recover part of a layout. The first error still reaches the configured handler. The default handler disables autosave for most failures. [Restore guard tests](../tests/restore_guard_spec.lua) check that preflight failures leave the existing windows intact.
 

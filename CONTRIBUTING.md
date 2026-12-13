@@ -52,6 +52,10 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | Change | First test to run |
 | --- | --- |
 | Commands or names with spaces | `make tests/cmds_spec.lua` |
+| Empty exits, stale editors and automatic policy | `make tests/empty_session_spec.lua` |
+| Per-window exceptions and edited drafts | `make tests/preserve_window_spec.lua` |
+| Legacy name migration and destination conflicts | `make tests/legacy_companions_spec.lua` |
+| Restore races, thrown callbacks and corrupt ShaDa | `make tests/restore_safety_spec.lua` |
 | File ownership, collisions, orphan cleanup | `make tests/session_files_spec.lua` |
 | Saving, rename failures, event order | `make tests/atomic_save_spec.lua` |
 | Automatic preparation, vetoes and recovery | `make tests/save_lifecycle_spec.lua` |
@@ -68,6 +72,8 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | Session discovery or age-based cleanup | `make tests/session_discovery_spec.lua` |
 | Git branch watching | `make tests/git_watcher_spec.lua` |
 | Picker actions | `make tests/picker_copy_spec.lua` and `make mini-tests` |
+
+To reproduce the stale-editor case interactively, use two instances of the demo in the same checkout. Save a layout in A. In B, open a different file and save the directory session. In A, close all unmodified buffers with `:%bwipeout` and quit. Restart the demo. B's file should still be present. Repeat with one editor and no second save to check that closing all buffers can still delete an unchanged owned layout.
 
 ### How the runners work
 

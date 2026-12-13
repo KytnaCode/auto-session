@@ -1,11 +1,6 @@
 ---@diagnostic disable: inject-field
 local M = {}
 
----@class AutoSession.CloseUnsupportedWindowsOpts
----@field preserve_filetypes? string[]
----@field preserve_buftypes? string[]
----@field preserve_window? fun(winid:integer, bufnr:integer): boolean Return true to keep a specific window
-
 ---@toc toc
 
 ---@mod auto-session.config Config
@@ -78,6 +73,11 @@ local M = {}
 ---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
 ---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
 ---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---@class AutoSession.CloseUnsupportedWindowsOpts
+---@field preserve_filetypes? string[]
+---@field preserve_buftypes? string[]
+---@field preserve_window? fun(winid:integer, bufnr:integer): boolean Return true to keep a specific window
 ---
 ---@class AutoSession.Companion
 ---@field suffix string Literal extension appended to the full session filename
