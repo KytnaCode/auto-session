@@ -11,6 +11,7 @@ Table of Contents                             *auto-session-table-of-contents*
 2. First session                                  |auto-session-first-session|
 3. Commands                                            |auto-session-commands|
 4. Startup and exit                            |auto-session-startup-and-exit|
+  - Restarting Neovim        |auto-session-startup-and-exit-restarting-neovim|
   - Common setups                |auto-session-startup-and-exit-common-setups|
 5. Directories and Git                      |auto-session-directories-and-git|
 6. Session picker                                |auto-session-session-picker|
@@ -19,6 +20,7 @@ Table of Contents                             *auto-session-table-of-contents*
   - Restore and cleanup             |auto-session-storage-restore-and-cleanup|
 8. Lua API                                              |auto-session-lua-api|
 9. Hooks                                                  |auto-session-hooks|
+  - Cleanup after a save             |auto-session-hooks-cleanup-after-a-save|
   - Quickfix example                     |auto-session-hooks-quickfix-example|
   - Optional companion files     |auto-session-hooks-optional-companion-files|
 10. Troubleshooting                             |auto-session-troubleshooting|
@@ -158,6 +160,25 @@ recreating it.
 - On exit, `auto_create = false` restricts autosave to existing sessions. With `auto_delete_empty_sessions = true`, leaving only empty, unnamed buffers can delete the active session.
 
 
+RESTARTING NEOVIM            *auto-session-startup-and-exit-restarting-neovim*
+
+On builds with `:restart!` and `v:startreason`, a new editor can reach
+`VimEnter` before the previous editor saves on exit. If you use `:restart!` to
+let AutoSession manage the layout, set `restart_wait_ms = 5000` to wait up to
+five seconds for that process to exit. The default is `0`, which leaves startup
+timing unchanged.
+
+The wait runs after `VimEnter` returns and can delay input. Automatic saves are
+suspended during the wait. If the timeout expires or the incoming editor has
+modified buffers, the plugin skips restore, disables autosave and runs
+`no_restore_cmds` with `true`. Check that the previous editor has exited and
+save any drafts before using `:AutoSession restore` and `:AutoSession enable`.
+
+This option checks process exit. An outgoing save can still fail. Ordinary
+launches, plain `:restart`, disabled automatic restore and Neovim 0.12.0 retain
+their usual behavior. AutoSession does not remap `ZR`.
+
+
 COMMON SETUPS                    *auto-session-startup-and-exit-common-setups*
 
 Merge these options into the existing `opts` or `setup` table. Choose the row
@@ -251,9 +272,10 @@ executes session scripts and their extra commands.
 
 For `work.vim`, Neovim automatically sources `workx.vim` if present.
 AutoSession reserves that path for extra commands and custom data. Avoid pairs
-of names such as `work` and `workx`. Rename overlapping layouts outside Neovim
-after backing them up. A native session ending in `x` is valid when it has no
-conflicting neighbor.
+of names such as `work` and `workx`. A first-line assignment to `SessionLoad`
+in a neighboring file reserves it even if the header has a comment or is
+incomplete. Rename overlapping layouts outside Neovim after backing them up. A
+native session ending in `x` is valid when it has no conflicting neighbor.
 
 `save_and_restore_shada = true` stores registers, marks and history in
 `work.vim.shada`. This sets `'shadafile'` to `NONE` to prevent automatic use of
@@ -353,12 +375,55 @@ into one setup call.
 
 - `pre_autosave_cmds` runs for eligible automatic saves, before window cleanup. Its argument is the logical session name. Return `false` to veto the save before cleanup.
 - `pre_save_cmds` and `pre_restore_cmds` receive the session name. Returning `false` cancels an automatic operation. Explicit saves and restores ignore that veto.
-- `post_save_cmds` and `post_restore_cmds` run after success. Restore and delete hooks can receive a display label with branch or tag annotations. Use `vim.v.this_session` after restore to find the actual script. A save preparation or collection error aborts the remaining work.
-- `save_failed_cmds` runs once after a veto or save failure. Its argument includes `name`, `path` when known, `is_autosave`, `published`, `reason` (`"veto"` or `"error"`) and an optional `error` message. Use the same idempotent UI cleanup on success and failure. Check whether you actually hid anything before reopening it. A filtered autosave or rejected recursive save runs no save hooks.
+- `post_save_cmds` and `post_restore_cmds` run after success. Restore and delete hooks can receive a display label with branch or tag annotations. Use `vim.v.this_session` after restore to find the actual script. In both save modes, the first exception during preparation stops later hooks and prevents publication. Collection errors stop the remaining work after publication.
+- `save_failed_cmds` runs once after a veto or save failure. Its argument includes `name`, `path` when known, `is_autosave`, `published`, `reason` (`"veto"` or `"error"`) and an optional `error` message.
+- `save_complete_cmds` runs once after `post_save_cmds` or `save_failed_cmds` for each save attempt. The result adds `success` and allows `reason = "success"`. Filtered autosaves and recursive requests run no save hooks. An observer error is logged and leaves the save result unchanged.
 - `pre_delete_cmds` runs before the delete attempt. Its return value does not cancel deletion. `post_delete_cmds` follows successful deletion of the primary script.
 - `no_restore_cmds` runs when automatic restore finds no usable session. Its argument is `true` at startup, `false` on later attempts and absent for piped input.
 - With directory change handling, `pre_cwd_changed_cmds` runs after the outgoing autosave attempt. `post_cwd_changed_cmds` follows the scheduled restore attempt.
 - `save_extra_cmds` functions receive the session name and return an Ex command, a list of commands or `nil`. Neovim runs these commands when it sources the saved layout. Returning no commands or custom data clears stale commands after a successful collection.
+
+
+CLEANUP AFTER A SAVE                 *auto-session-hooks-cleanup-after-a-save*
+
+Use one completion hook for work that must run on every outcome. Keep existing
+success or failure hooks for tasks specific to those outcomes. Avoid
+registering the same cleanup twice. For example, temporarily change an option
+while serializing and restore it only if the preparation hook ran.
+
+>lua
+    local previous
+    require("auto-session").setup({
+      atomic_save = true,
+      pre_save_cmds = {
+        function()
+          previous = vim.o.sessionoptions
+          vim.opt.sessionoptions:remove("folds")
+        end,
+      },
+      save_complete_cmds = {
+        function(result)
+          if previous then
+            vim.o.sessionoptions = previous
+            previous = nil
+          end
+          if result.published and not result.success then
+            vim.notify("Check session companions before restoring", vim.log.levels.WARN)
+          end
+        end,
+      },
+    })
+<
+
+  Outcome                                       reason    success   published
+  --------------------------------------------- --------- --------- -----------
+  Save finished                                 success   true      true
+  Automatic save vetoed                         veto      false     false
+  Preparation or primary write failed           error     false     false
+  Follow-up failed after the script was saved   error     false     true
+`published` reports whether the writer completed the primary write. Another
+editor can replace that version. With direct writes an interrupted overwrite
+can also damage a file even when the write failed.
 
 
 QUICKFIX EXAMPLE                         *auto-session-hooks-quickfix-example*
@@ -490,6 +555,7 @@ DEFAULTS                                 *auto-session-configuration-defaults*
       auto_save = true, -- Save on exit
       atomic_save = false, -- Enable atomic replacement with true or an options table
       auto_restore = true, -- Restore on startup
+      restart_wait_ms = 0, -- Opt in to waiting for the previous editor on :restart!
       auto_create = true, -- Allow new sessions on autosave, or supply a predicate
       auto_restore_last_session = false, -- Try the most recently saved session if startup restore fails
       cwd_change_handling = false, -- Save and restore on global directory changes
@@ -569,6 +635,7 @@ TYPES                                       *auto-session-configuration-types*
     ---@field auto_save? boolean
     ---@field atomic_save? boolean|AutoSession.AtomicOptions
     ---@field auto_restore? boolean
+    ---@field restart_wait_ms? integer
     ---@field auto_create? boolean|fun(): should_create_session:boolean
     ---@field auto_restore_last_session? boolean
     ---@field cwd_change_handling? boolean
@@ -617,6 +684,7 @@ TYPES                                       *auto-session-configuration-types*
     ---Hooks
     ---@field pre_autosave_cmds? (string|fun(session_name:string): boolean|nil)[] Run before automatic window cleanup
     ---@field save_failed_cmds? (string|fun(failure:AutoSession.SaveFailure))[] Recover after a veto or a failed save
+    ---@field save_complete_cmds? (string|fun(result:AutoSession.SaveCompletion))[] Called last on success, veto or error
     ---@field pre_save_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic save
     ---@field post_save_cmds? (string|fun(session_name:string))[] Called after a successful save
     ---@field pre_restore_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic restore
@@ -636,13 +704,19 @@ TYPES                                       *auto-session-configuration-types*
     ---@field nested_events? boolean Emit write events inside autocmds (default false)
     ---@field follow_symlinks? boolean Follow primary session links (default true)
     ---
-    ---@class AutoSession.SaveFailure
+    ---@class AutoSession.SaveContext
     ---@field name? string
     ---@field path? string
     ---@field is_autosave boolean
     ---@field published boolean Whether the writer published the main script
-    ---@field reason "error"|"veto"
     ---@field error? string
+    ---
+    ---@class AutoSession.SaveFailure : AutoSession.SaveContext
+    ---@field reason "error"|"veto"
+    ---
+    ---@class AutoSession.SaveCompletion : AutoSession.SaveContext
+    ---@field reason "success"|"error"|"veto"
+    ---@field success boolean Whether the save succeeded, including companion writes
     ---
     ---Picker options
     ---@class SessionLens

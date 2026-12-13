@@ -55,6 +55,8 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | File ownership, collisions, orphan cleanup | `make tests/session_files_spec.lua` |
 | Saving, rename failures, event order | `make tests/atomic_save_spec.lua` |
 | Automatic preparation, vetoes and recovery | `make tests/save_lifecycle_spec.lua` |
+| Completion results or callback order | `make tests/save_completion_spec.lua` |
+| Restart timing or interrupted startup | `make tests/restart_spec.lua` |
 | Locks, ShaDa, metadata and companion ownership | `make tests/managed_files_spec.lua` |
 | Two editors or interrupted command writes | `make tests/concurrent_save_spec.lua` |
 | Restoring preserved edits with `confirm` | `make tests/restore_confirm_spec.lua` |
@@ -83,6 +85,8 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 5. Run the focused test again, then the full suite. If the change touches persistence, exercise both `atomic_save` settings.
 
 For cross-process bugs, follow [concurrent_save_spec.lua](tests/concurrent_save_spec.lua). It starts another headless Neovim with `-u NONE -i NONE`, shares only a disposable session directory and waits for a file signal at a precise write boundary. Cover both a resumed writer and a killed writer where supported. Keep plugin-specific fixtures in the consuming configuration. The core suite must run without any user configuration.
+
+The [restart fixture](tests/fixtures/restart.lua) launches real `:restart!` pairs on Linux builds exposing `v:startreason`. Run it with Neovim 0.13 or newer to exercise the delayed save, timeout, dirty buffer and default behavior. On Neovim 0.12.0 the spec checks configuration validation only. The two processes use a temporary directory to report which tabs and extra commands were actually restored.
 
 ### Troubleshooting the harness
 
