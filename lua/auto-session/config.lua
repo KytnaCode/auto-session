@@ -14,6 +14,7 @@ local M = {}
 ---Saving / restoring
 ---@field enabled? boolean
 ---@field auto_save? boolean
+---@field atomic_save? boolean
 ---@field auto_restore? boolean
 ---@field auto_create? boolean|fun(): should_create_session:boolean
 ---@field auto_restore_last_session? boolean
@@ -97,6 +98,7 @@ local defaults = {
   -- Saving / restoring
   enabled = true, -- Enables/disables auto creating, saving and restoring
   auto_save = true, -- Enables/disables auto saving session on exit
+  atomic_save = false, -- Write session scripts to a temporary file and rename them into place
   auto_restore = true, -- Enables/disables auto restoring session on start
   auto_create = true, -- Enables/disables auto creating new session files. Can be a function that returns true if a new session file should be allowed
   auto_restore_last_session = false, -- On startup, loads the last saved session if session for cwd does not exist

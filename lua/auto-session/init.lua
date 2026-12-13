@@ -389,8 +389,9 @@ end
 ---Calls a hook to get any user/extra commands and if any, saves them to *x.vim
 ---@param session_path string The path of the session file to save the extra params for
 ---@param session_name string The name of the session being saved
----@return boolean Returns whether extra commands were saved
-local function save_extra_cmds(session_path, session_name)
+---@param check_current? fun()
+---@return boolean True if extra commands were written or no stale file remains
+local function save_extra_cmds(session_path, session_name, check_current)
   local data = AutoSession.run_cmds("save_extra")
   local extra_file = string.gsub(session_path, "%.vim$", "x.vim")
 
@@ -414,17 +415,14 @@ local function save_extra_cmds(session_path, session_name)
     end
   end
 
-  if not data_to_write or vim.tbl_isempty(data_to_write) then
-    -- Have to delete the file just in case there's an old file from a previous save
-    vim.fn.delete(extra_file)
-    return false
+  if check_current then
+    check_current()
   end
-
-  if vim.fn.writefile(data_to_write, extra_file) ~= 0 then
-    return false
+  if vim.tbl_isempty(data_to_write) then
+    -- Remove stale commands from a previous save.
+    return vim.fn.delete(extra_file) == 0 or not uv.fs_lstat(extra_file)
   end
-
-  return true
+  return vim.fn.writefile(data_to_write, extra_file) == 0
 end
 
 ---@private
@@ -649,6 +647,7 @@ function AutoSession.save_session(session_name, opts)
 
   Lib.logger.debug("save_session escaped session name: " .. escaped_session_name)
 
+  local was_manual = AutoSession.manually_named_session
   -- If we have a current session name and it's different than the one for
   -- the cwd, we know it's a manually named session. We track that so we
   -- can write to that session on exit
@@ -672,32 +671,41 @@ function AutoSession.save_session(session_name, opts)
     for _, result in ipairs(results) do
       if result == false then
         Lib.logger.debug("pre_save hook returned false, will not auto-save", results)
+        if Config.atomic_save then
+          AutoSession.manually_named_session = was_manual
+        end
         vim.notify("Not auto-saving session because a pre_save hook returned false")
         return false
       end
     end
   end
 
-  -- We don't want to save arguments to the session as that can cause issues
-  -- with buffers that can't be removed from the session as they keep being
-  -- added back through an argadd
-  vim.cmd("%argdelete")
-
   Lib.logger.debug("save_session writing session to: " .. session_path)
-
-  -- Vim cmds require escaping any % with a \ but we don't want to do that
-  -- for direct filesystem operations (like in save_extra_cmds) so we
-  -- that here, as late as possible and only for this operation
-  local vim_session_path = Lib.escape_string_for_vim(session_path)
-  vim.cmd("mks! " .. vim_session_path)
-
-  -- Write shada file, use ! so we don't read existing file first
-  if Config.save_and_restore_shada then
-    Lib.logger.debug("writing shada")
-    vim.cmd("wshada! " .. vim_session_path .. ".shada")
+  local function companions(check_current)
+    if Config.save_and_restore_shada then
+      vim.cmd("wshada! " .. Lib.escape_string_for_vim(session_path) .. ".shada")
+    end
+    return save_extra_cmds(session_path, session_name, check_current)
   end
 
-  save_extra_cmds(session_path, session_name)
+  if Config.atomic_save then
+    session_path = vim.fn.fnamemodify(session_path, ":p")
+    local ok, published, err = require("auto-session.atomic").save(session_path, companions)
+    if not ok then
+      if published then
+        Lib.logger.error("Session script saved, but follow-up failed: " .. tostring(err))
+      else
+        AutoSession.manually_named_session = was_manual
+        Lib.logger.error("Failed to save session: " .. tostring(err))
+      end
+      return false
+    end
+  else
+    -- Avoid adding closed buffers back through argadd on restore.
+    vim.cmd("%argdelete")
+    vim.cmd("mks! " .. Lib.escape_string_for_vim(session_path))
+    companions()
+  end
 
   AutoSession.run_cmds("post_save", session_name)
 

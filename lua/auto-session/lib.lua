@@ -412,6 +412,11 @@ function Lib.is_session_file(session_path)
     return false
   end
 
+  -- An interrupted save can leave a staging file behind.
+  if session_path:match("%.auto%-session%-%d+%-%d+$") then
+    return false
+  end
+
   -- if it's a shada file, don't include it
   if string.find(session_path, "%.vim%.shada$") then
     return false
@@ -473,7 +478,7 @@ function Lib.get_latest_session(session_dir)
     local session = session_dir .. session_name
     local last_edited = vim.fn.getftime(session)
 
-    if last_edited > latest_session.last_edited then
+    if last_edited > latest_session.last_edited and Lib.is_session_file(session) then
       latest_session.session_name = session_name
       latest_session.last_edited = last_edited
     end
