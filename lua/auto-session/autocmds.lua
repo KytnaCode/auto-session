@@ -131,7 +131,7 @@ local function user_command_completer(arg_lead, cmd_line, cursor_pos)
   if not cmd or #parts == 2 then
     local actions = {}
     for key, _ in pairs(user_commands) do
-      if key:lower():find("^" .. arg_lead:lower()) then
+      if vim.startswith(key:lower(), arg_lead:lower()) then
         table.insert(actions, key)
       end
     end
@@ -151,7 +151,10 @@ local function user_command_handler(args)
   local cmd = user_commands[args.fargs[1]]
 
   if cmd then
-    cmd(args.fargs[2])
+    -- A session name can include spaces. Truncating a delete to its first
+    -- word could remove an unrelated layout.
+    local name = #args.fargs > 1 and table.concat(args.fargs, " ", 2) or nil
+    cmd(name)
   else
     Lib.logger.error("Command not found: " .. args.fargs[1])
   end
