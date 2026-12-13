@@ -95,9 +95,10 @@ function M.with_current_save(callback)
   -- Neovim can log an autocmd error and return normally. Carry owner
   -- failures back to the writer explicitly so recovery still runs.
   local ok, ran = pcall(Storage.locked, save.path, function()
-    if vim.v.this_session ~= save.path or not current(save) then
-      return false
-    end
+    -- A nested native write can redirect v:this_session while the old
+    -- script still passes its on-disk version check. Report a skipped owner
+    -- through the same failure channel as a throwing callback.
+    assert(vim.v.this_session == save.path and current(save), "Lost session ownership: " .. save.path)
     callback(save.path)
     return true
   end)

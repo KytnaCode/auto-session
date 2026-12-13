@@ -137,6 +137,39 @@ describe("Companion ownership", function()
     end))
   end)
 
+  it("reports a lost listener when a native write changes only the session identity", function()
+    local managed, completed
+    local native = dir .. "other.vim"
+    config.save_complete_cmds = {
+      function(result)
+        completed = result
+      end,
+    }
+    vim.api.nvim_create_autocmd("SessionWritePost", {
+      group = group,
+      callback = function()
+        vim.cmd("noautocmd mksession! " .. vim.fn.fnameescape(native))
+      end,
+    })
+    vim.api.nvim_create_autocmd("SessionWritePost", {
+      group = group,
+      callback = function()
+        managed = session.with_current_save(function()
+          vim.fn.writefile({ "wrong" }, notes)
+        end)
+      end,
+    })
+    assert.False(session.save_session("work"))
+    assert.False(managed)
+    assert.True(completed.published)
+    assert.False(completed.success)
+    assert.equals("error", completed.reason)
+    assert.equals(native, vim.v.this_session)
+    assert.same({ "old" }, vim.fn.readfile(notes))
+    assert.same({ "let g:owner = 1" }, vim.fn.readfile(extra))
+    assert.equals(1, vim.fn.filereadable(path))
+  end)
+
   it("refuses a stale post listener after another writer replaces the script", function()
     local ran, managed = false
     vim.api.nvim_create_autocmd("SessionWritePost", {
