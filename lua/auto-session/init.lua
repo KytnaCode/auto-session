@@ -15,6 +15,11 @@ local AutoSession = {}
 local launch_argv = nil
 local saving = false
 
+-- Capture the previous server while it is still our parent. A delayed
+-- startup (for example, a plugin manager window) can outlive that process.
+local restart_parent = vim.v.startreason == "restart!" and uv.os_getppid() or nil
+local restart_pending = false
+
 ---Configure the plugin before VimEnter. Autocmds are registered only once.
 ---@param config? AutoSession.Config
 function AutoSession.setup(config)
@@ -87,7 +92,7 @@ local function get_session_name(legacy, use_cwd)
 end
 
 local function is_enabled()
-  return Config.enabled
+  return Config.enabled and not restart_pending
 end
 
 local function is_allowed_dirs_enabled()
@@ -536,14 +541,8 @@ function AutoSession.auto_restore_session(session_name, is_startup)
   return false
 end
 
----@private
----Run startup restore before queuing age-based cleanup in a libuv worker.
----@return boolean restored
-function AutoSession.start()
-  if not Config.enabled then
-    return false
-  end
-
+-- Run startup restore before queuing age-based cleanup in a libuv worker.
+local function start()
   local did_auto_restore = AutoSession.auto_restore_session_at_vim_enter()
 
   if Config.purge_after_minutes then
@@ -578,6 +577,58 @@ function AutoSession.start()
   end
 
   return did_auto_restore
+end
+
+-- The previous server can still be waiting for our VimEnter to finish
+-- before it runs VimLeavePre. Only wait from a scheduled callback, with
+-- automatic saves suppressed until it is safe to read the outgoing save.
+local function finish_restart(parent, timeout)
+  local function exited()
+    -- A Unix child can be reparented before the old PID is reaped.
+    if uv.os_getppid() ~= parent then
+      return true
+    end
+    -- Signal zero probes process existence without sending a signal.
+    local _, _, code = uv.kill(parent, 0)
+    return code == "ESRCH"
+  end
+  local ready = vim.wait(timeout, exited, 10, true)
+  restart_pending = false
+  if not Config.enabled then
+    return
+  end
+  if not ready or Lib.has_modified_buffers() then
+    Config.auto_save = false
+    local reason = ready and "Unsaved changes" or "Could not confirm the previous editor exited"
+    vim.notify(
+      reason
+        .. ". Skipped restart restore and disabled autosave. "
+        .. "Check your session before :AutoSession restore and :AutoSession enable.",
+      vim.log.levels.WARN
+    )
+    AutoSession.run_cmds("no_restore", true)
+    return
+  end
+  start()
+end
+
+---@private
+---Start once the UI is ready. A deferred restart returns before restoring.
+---@return boolean restored
+function AutoSession.start()
+  if not is_enabled() then
+    return false
+  end
+  local parent, timeout = restart_parent, Config.restart_wait_ms
+  restart_parent = nil
+  if parent and parent > 1 and timeout > 0 and auto_restore() then
+    restart_pending = true
+    vim.schedule(function()
+      finish_restart(parent, timeout)
+    end)
+    return false
+  end
+  return start()
 end
 
 ---@private

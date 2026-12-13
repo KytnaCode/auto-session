@@ -16,6 +16,7 @@ local M = {}
 ---@field auto_save? boolean
 ---@field atomic_save? boolean|AutoSession.AtomicOptions
 ---@field auto_restore? boolean
+---@field restart_wait_ms? integer
 ---@field auto_create? boolean|fun(): should_create_session:boolean
 ---@field auto_restore_last_session? boolean
 ---@field cwd_change_handling? boolean
@@ -128,6 +129,7 @@ local defaults = {
   auto_save = true, -- Save on exit
   atomic_save = false, -- Enable atomic replacement with true or an options table
   auto_restore = true, -- Restore on startup
+  restart_wait_ms = 0, -- Opt in to waiting for the previous editor on :restart!
   auto_create = true, -- Allow new sessions on autosave, or supply a predicate
   auto_restore_last_session = false, -- Try the most recently saved session if startup restore fails
   cwd_change_handling = false, -- Save and restore on global directory changes
@@ -334,6 +336,11 @@ function M.setup(config)
 
   -- capture any old config names
   check_old_config_names(M.options_without_defaults)
+
+  local wait = M.options_without_defaults.restart_wait_ms
+  if wait ~= nil then
+    assert(type(wait) == "number" and wait >= 0 and wait % 1 == 0, "restart_wait_ms must be a nonnegative integer")
+  end
 
   local companions = M.options_without_defaults.companion_files or {}
   assert(vim.islist(companions), "companion_files must be a list")
