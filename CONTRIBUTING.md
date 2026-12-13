@@ -54,6 +54,10 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | Commands or names with spaces | `make tests/cmds_spec.lua` |
 | File ownership, collisions, orphan cleanup | `make tests/session_files_spec.lua` |
 | Saving, rename failures, event order | `make tests/atomic_save_spec.lua` |
+| Automatic preparation, vetoes and recovery | `make tests/save_lifecycle_spec.lua` |
+| Locks, ShaDa, metadata and companion ownership | `make tests/managed_files_spec.lua` |
+| Two editors or interrupted command writes | `make tests/concurrent_save_spec.lua` |
+| Restoring preserved edits with `confirm` | `make tests/restore_confirm_spec.lua` |
 | Incomplete scripts or restore options | `make tests/restore_guard_spec.lua` |
 | Extra commands and custom data | `make tests/extra_data_spec.lua` |
 | Launch arguments and symlinks | `make tests/args_single_dir_enabled_spec.lua` |
@@ -77,6 +81,8 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 3. Prefer saving a real layout. For a failure case, stub only the operation and path that should fail. Restore the original function before assertions, including when the operation throws. [The atomic save tests](tests/atomic_save_spec.lua) show the `pcall` pattern.
 4. Check both the files and editor state. Consider `v:this_session`, autosave, hook order and a successful retry. Use `vim.wait` with a bounded predicate for scheduled work.
 5. Run the focused test again, then the full suite. If the change touches persistence, exercise both `atomic_save` settings.
+
+For cross-process bugs, follow [concurrent_save_spec.lua](tests/concurrent_save_spec.lua). It starts another headless Neovim with `-u NONE -i NONE`, shares only a disposable session directory and waits for a file signal at a precise write boundary. Cover both a resumed writer and a killed writer where supported. Keep plugin-specific fixtures in the consuming configuration. The core suite must run without any user configuration.
 
 ### Troubleshooting the harness
 

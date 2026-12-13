@@ -150,19 +150,32 @@ For `work.vim`, Neovim automatically sources `workx.vim` if present. AutoSession
 
 The default `atomic_save = false` uses `:mksession!` directly. It clears the argument list to avoid reopening closed files. An interruption during overwrite can leave an incomplete script.
 
-Set `atomic_save = true` to write and check a temporary script beside the session, then rename it into place. A failure before the rename preserves the old script and companions. An abrupt exit may leave a hidden staging file.
+Set `atomic_save = true` to stage and check a script beside the session, then rename it into place. A failure before the rename preserves the old script and its companions. The live argument lists stay intact, so restoring can reopen files still in those lists.
 
-- The live argument lists stay intact. Restoring can reopen files still present in those lists.
-- Replacement follows symlinks, needs a writable directory and requires a same-filesystem rename. It refuses read-only or multiply linked files. Unix permission bits are preserved. Other metadata, including ACLs, can change.
-- With concurrent editors, the last successful rename wins. There is no cross-editor lock.
-- ShaDa and extra commands are separate writes after the script. If a follow-up fails, atomic save returns `false` and skips `post_save_cmds`. The published script remains in place. An error in a `save_extra_cmds` collector leaves the previous commands intact.
+Use a table to change either of these defaults. The table itself enables atomic saving.
+
+```lua
+require("auto-session").setup({
+  atomic_save = {
+    follow_symlinks = false, -- Reject a symlink at the primary session path
+    nested_events = true,    -- Also notify write listeners on exit and directory changes
+  },
+})
+```
+
+- By default the writer follows primary symlinks and respects Neovim's event nesting rules. `SessionWritePre` runs only on versions that support it. `SessionWritePost` sees the final `v:this_session`.
+- Replacement requires a writable directory and a same-filesystem rename. The writer refuses read-only, special or multiply linked files. It preserves Unix permission bits on replacement. Other metadata, including ACLs, can change.
+- Each file has its own rename. The session script is published first, then ShaDa and extra commands. A failed follow-up returns `false` and skips `post_save_cmds`. The new layout can coexist with older companions. Back up important data separately.
+- Editors using atomic saves coordinate final changes to the same session name. The last script rename wins. A delayed writer that loses ownership reports failure and leaves the newer session alone. Direct writes, other programs and aliases for the same target can bypass this protection.
+- A forced exit can leave a hidden `.auto-session-*` file. If a save reports a busy `.save-*.lock` directory, retry first. Only remove the exact empty lock directory in the error after confirming that no editor is using it. The plugin never takes over a lock based on age.
 
 ### Restore and cleanup
 
 AutoSession checks for empty scripts and incomplete native session markers before closing windows or running restore hooks. This check cannot detect every invalid command. Hand-written scripts remain supported. On a sourcing error, `continue_restore_on_error` controls a best-effort retry. The default error handler disables autosave for most errors to protect the original layout.
 
+- To keep modified buffers, set `preserve_buffer_on_restore = function(buf) return vim.bo[buf].modified end`. While sourcing a layout with a preserved edit, AutoSession temporarily disables `'confirm'` so a silent prompt cannot accept a write. Neovim may refuse to re-edit that file. Review the draft before enabling autosave again.
 - Manual deletion and `purgeOrphaned` remove the main script first. If that fails, the companions and active identity stay intact. After success, cleanup attempts to remove unchanged companion files. Check removable drives and network mounts before purging orphaned directories.
-- `purge_after_minutes` is off by default. A positive value enables background cleanup at startup. For example, `14400` means ten days. Cleanup uses filesystem access times, which may be disabled or delayed. It targets native session files, skips symlinks and removes companions only after deleting the script. The worker does not run delete hooks.
+- `purge_after_minutes` is off by default. A positive value enables background cleanup at startup. For example, `14400` means ten days. Cleanup uses filesystem access times, which may be disabled or delayed. A background scan finds candidates. Cleanup skips the current session, busy names and symlinks. It only removes companions after deleting a native script. Expiry runs without delete hooks.
 
 ## Lua API
 
@@ -200,8 +213,10 @@ For a statusline, call `require("auto-session.lib").current_session_name(true)` 
 
 Hooks accept lists of Ex commands and Lua functions. Merge the options you need into one setup call.
 
+- `pre_autosave_cmds` runs for eligible automatic saves, before window cleanup. Its argument is the logical session name. Return `false` to veto the save before cleanup.
 - `pre_save_cmds` and `pre_restore_cmds` receive the session name. Returning `false` cancels an automatic operation. Explicit saves and restores ignore that veto.
-- `post_save_cmds` and `post_restore_cmds` run after success. Restore and delete hooks can receive a display label with branch or tag annotations. Use `vim.v.this_session` after restore to find the actual script. A failed operation can skip its post hook. An integration that temporarily hides UI should arrange its own failure cleanup.
+- `post_save_cmds` and `post_restore_cmds` run after success. Restore and delete hooks can receive a display label with branch or tag annotations. Use `vim.v.this_session` after restore to find the actual script. A save preparation or collection error aborts the remaining work.
+- `save_failed_cmds` runs once after a veto or save failure. Its argument includes `name`, `path` when known, `is_autosave`, `published`, `reason` (`"veto"` or `"error"`) and an optional `error` message. Use the same idempotent UI cleanup on success and failure. Check whether you actually hid anything before reopening it. A filtered autosave or rejected recursive save runs no save hooks.
 - `pre_delete_cmds` runs before the delete attempt. Its return value does not cancel deletion. `post_delete_cmds` follows successful deletion of the primary script.
 - `no_restore_cmds` runs when automatic restore finds no usable session. Its argument is `true` at startup, `false` on later attempts and absent for piped input.
 - With directory change handling, `pre_cwd_changed_cmds` runs after the outgoing autosave attempt. `post_cwd_changed_cmds` follows the scheduled restore attempt.
@@ -235,7 +250,34 @@ require("auto-session").setup({
 })
 ```
 
-`save_extra_data(name)` returns a string or `nil`. `restore_extra_data(name, data)` receives the original string. Use the same pattern for breakpoints or other plugin state. Keep files managed by other plugins in their own directory.
+`save_extra_data(name)` returns a string or `nil`. `restore_extra_data(name, data)` receives the original string. Use the same pattern for breakpoints or other plugin state.
+
+### Optional companion files
+
+Use `save_extra_data` for small values. If another component already owns a separate file, register its literal suffix to include it in cleanup. For example, `.notes.json` belongs to `work.vim.notes.json` when the layout is `work.vim`. Only register files you own. No extra metadata is managed by default.
+
+```lua
+local session = require("auto-session")
+session.setup({
+  atomic_save = true,
+  companion_files = {
+    { suffix = ".notes.json" }, -- Remove with the session, keep across saves
+  },
+})
+```
+
+Registration covers explicit deletion, orphan cleanup, expiry and picker copy conflicts. Deletion skips links and files changed during a hook. Atomic saves refuse linked or non-regular metadata before notifying its owner. Suffixes must begin with a dot and contain only letters, digits, underscores, hyphens and dots. Paths, duplicates, `.shada` and names ending in `.vim` are rejected.
+
+To retire old metadata after an atomic replacement, add `clear_on_save = true` or a function that receives the session name and returns a boolean. The decision runs before writing. Cleanup runs after the script rename and before `SessionWritePost`. A custom owner remains responsible for the file contents and format.
+
+For an existing synchronous `SessionWritePost` listener, wrap its final update in `session.with_current_save(function(path) ... end)`. The callback receives the logical script path while the session lock is held. Stage large writes beforehand. Keep this callback short and avoid prompts, scheduled work and further session operations. Raise an error if the update fails so the writer reports failure and runs recovery.
+
+| Return value | What the listener should do |
+| --- | --- |
+| `true` | The callback ran. Do not repeat it. |
+| `false` | The session changed or the guarded update failed. Discard the pending update. |
+| `nil` | Outside an atomic post event, for example a native `:mksession`. Apply your usual policy. |
+
 
 ## Troubleshooting
 
@@ -264,7 +306,7 @@ local defaults = {
   -- Saving / restoring
   enabled = true, -- Enable automatic session management
   auto_save = true, -- Save on exit
-  atomic_save = false, -- Write session scripts to a temporary file and rename them into place
+  atomic_save = false, -- Enable atomic replacement with true or an options table
   auto_restore = true, -- Restore on startup
   auto_create = true, -- Allow new sessions on autosave, or supply a predicate
   auto_restore_last_session = false, -- Try the most recently saved session if startup restore fails
@@ -290,6 +332,7 @@ local defaults = {
   purge_after_minutes = nil, -- Remove inactive native sessions at startup
 
   -- Saving extra data
+  companion_files = nil, -- Optional metadata suffixes to clean up with a session
   save_extra_data = nil, -- Return a string to store with the session
   restore_extra_data = nil, -- Receive the session name and stored string
 
@@ -345,7 +388,7 @@ local defaults = {
 ---Saving / restoring
 ---@field enabled? boolean
 ---@field auto_save? boolean
----@field atomic_save? boolean
+---@field atomic_save? boolean|AutoSession.AtomicOptions
 ---@field auto_restore? boolean
 ---@field auto_create? boolean|fun(): should_create_session:boolean
 ---@field auto_restore_last_session? boolean
@@ -371,6 +414,7 @@ local defaults = {
 ---@field purge_after_minutes? number
 ---
 ---Saving extra data
+---@field companion_files? AutoSession.Companion[]
 ---@field save_extra_data? fun(session_name:string): extra_data:string|nil
 ---@field restore_extra_data? fun(session_name:string, extra_data:string)
 ---
@@ -392,6 +436,8 @@ local defaults = {
 ---@field session_lens? SessionLens
 ---
 ---Hooks
+---@field pre_autosave_cmds? (string|fun(session_name:string): boolean|nil)[] Run before automatic window cleanup
+---@field save_failed_cmds? (string|fun(failure:AutoSession.SaveFailure))[] Recover after a veto or a failed save
 ---@field pre_save_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic save
 ---@field post_save_cmds? (string|fun(session_name:string))[] Called after a successful save
 ---@field pre_restore_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic restore
@@ -402,6 +448,22 @@ local defaults = {
 ---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
 ---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
 ---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---@class AutoSession.Companion
+---@field suffix string Literal extension appended to the full session filename
+---@field clear_on_save? boolean|fun(name:string): boolean Clear old metadata on atomic publication
+---
+---@class AutoSession.AtomicOptions
+---@field nested_events? boolean Emit write events inside autocmds (default false)
+---@field follow_symlinks? boolean Follow primary session links (default true)
+---
+---@class AutoSession.SaveFailure
+---@field name? string
+---@field path? string
+---@field is_autosave boolean
+---@field published boolean Whether the writer published the main script
+---@field reason "error"|"veto"
+---@field error? string
 ---
 ---Picker options
 ---@class SessionLens
