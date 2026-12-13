@@ -1,34 +1,43 @@
 NVIM = nvim
+PANVIMDOC ?= .test/panvimdoc/panvimdoc.sh
 
 FILES := $(wildcard tests/*_spec.lua)
-
-.PHONY: test ${FILES} plenary-tests mini-tests lazy
-
-# test: plenary-tests mini-tests
-test tests: plenary-tests mini-tests
-
-# Plugin dependencies are in scripts/lazy_init.lua
 PLUGINS := .test/plugins
 
-# It's faster to run the tests via PlenaryBustedDirectory because it only needs one overall, managing nvim process and then one per spec.
-# PlenaryBustedFile, on the other hand, starts two processes per spec (one to manage running the spec and then one to actually run the spec)
-# But it's very convenient to be able to run a single spec when test/developing
+.PHONY: test tests $(FILES) plenary-tests mini-tests lazy clean readme docs
+
+# The suites share .test data. Run them serially from the repository root.
+test tests: plenary-tests mini-tests
+
+# Plenary starts a fresh editor for each spec file.
 plenary-tests: $(PLUGINS)
-	# DEBUG_PLENARY=1 $(NVIM) --clean --headless -u scripts/minimal_init.lua +"PlenaryBustedDirectory tests {minimal_init = 'scripts/minimal_init.lua', sequential=true}"
 	$(NVIM) --clean --headless -u scripts/minimal_init.lua +"PlenaryBustedDirectory tests {minimal_init = 'scripts/minimal_init.lua', sequential=true}"
 
-# Rule that lets you run an individual spec. Currently requires my Plenary fork above
+# For example, make tests/delete_failure_spec.lua
 $(FILES): $(PLUGINS)
-	# $(NVIM) --clean --headless -u scripts/minimal_init.lua +"PlenaryBustedFile $@ {minimal_init = 'scripts/minimal_init.lua'}"
 	$(NVIM) --clean --headless -u scripts/minimal_init.lua +"PlenaryBustedFile $@ {minimal_init = 'scripts/minimal_init.lua'}"
 
-# We use mini.test for some end to end UI testing of session lens
+# mini.test drives the picker UIs in child editors.
 mini-tests: $(PLUGINS)
 	$(NVIM) --headless --noplugin -u scripts/minimal_init_mini.lua -c "lua MiniTest.run()"
 
-# Use lazy.nvim to download the plugins. The actual tests don't use lazy.nvim
+# Bootstrap on first use. Run make lazy explicitly to retry an interrupted install.
 lazy $(PLUGINS):
 	$(NVIM) --headless -u scripts/lazy_init.lua +"qa!"
+
+readme:
+	$(NVIM) --clean --headless -l scripts/update_readme.lua
+
+# Keep panvimdoc options in sync with .github/workflows/docgen.yml.
+docs: readme
+	@test -f "$(PANVIMDOC)" || { echo "Missing panvimdoc.sh. See CONTRIBUTING.md or set PANVIMDOC=/path/to/panvimdoc.sh"; exit 1; }
+	@mkdir -p .test doc
+	bash "$(PANVIMDOC)" --project-name auto-session --input-file README.md \
+		--vim-version 'Neovim 0.12+' --no-date true --demojify true \
+		--treesitter true --shift-heading-level-by -1
+	sed 's/[[:space:]]*$$//' doc/auto-session.txt > .test/auto-session.txt
+	mv .test/auto-session.txt doc/auto-session.txt
+	$(NVIM) --clean --headless -c "helptags doc" -c "qa!"
 
 clean:
 	rm -rf .test
