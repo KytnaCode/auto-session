@@ -466,13 +466,12 @@ function AutoSession.restore_extra_data(extra_data)
   end
 end
 
----@private
----Handler for when a session is picked from the UI via a picker
----Save the current session if the session we're loading isn't also for the cwd (if autosave allows)
----and then restore the selected session
----@param session_name string The session name to restore
----@return boolean Was the session restored successfully
-function AutoSession.autosave_and_restore(session_name)
+---Autosave before switching to a different session. Restore options apply
+---only to the selected session, never to the outgoing save.
+---@param session_name string
+---@param opts? RestoreOpts
+---@return boolean
+function AutoSession.autosave_and_restore(session_name, opts)
   local cwd_session_name = Lib.escaped_session_name_to_session_name(get_session_file_name(nil))
   if cwd_session_name ~= session_name then
     Lib.logger.debug("Autosaving before restoring", { cwd = cwd_session_name, session_name = session_name })
@@ -481,7 +480,7 @@ function AutoSession.autosave_and_restore(session_name)
     Lib.logger.debug("Not autosaving, cwd == session_name for: ", session_name)
   end
 
-  return AutoSession.restore_session(session_name)
+  return AutoSession.restore_session(session_name, opts)
 end
 
 local function write_to_session_control_json(session_file_name)
@@ -776,28 +775,6 @@ function AutoSession.restore_session(session_name, opts)
 
   local session_path = session_dir .. escaped_session_name
 
-  if conflicting_layout(session_path) then
-    Lib.logger.error("Refusing to restore overlapping session files: " .. session_path)
-    return false
-  end
-
-  -- We need to reset manually named session here in case we are restoring a
-  -- session that is not manually named.
-  -- In single_session_mode, every session is considered manually named
-  AutoSession.manually_named_session = Config.single_session_mode
-
-  -- If a session_name was passed in and it's different than the one for
-  -- the cwd, we know it's a manually named session. We track that so we
-  -- can write to that session on exit
-  if session_name then
-    local cwd_escaped_session_name = get_session_file_name(nil)
-
-    if escaped_session_name ~= cwd_escaped_session_name then
-      AutoSession.manually_named_session = true
-      Lib.logger.debug("Session is manually named")
-    end
-  end
-
   if vim.fn.filereadable(session_path) ~= 1 then
     Lib.logger.debug("restore_session session does not exist: " .. session_path)
 
@@ -814,8 +791,12 @@ function AutoSession.restore_session(session_name, opts)
       return false
     end
 
-    if conflicting_layout(legacy_session_path) then
-      Lib.logger.error("Refusing to migrate overlapping session files: " .. legacy_session_path)
+    if
+      conflicting_layout(session_path)
+      or conflicting_layout(legacy_session_path)
+      or not Lib.is_complete_session(legacy_session_path)
+    then
+      Lib.logger.error("Refusing to migrate incomplete or overlapping session files: " .. legacy_session_path)
       return false
     end
     Lib.logger.debug("restore_session renaming legacy session: " .. legacy_escaped_session_name)
@@ -841,7 +822,14 @@ function AutoSession.restore_session(session_name, opts)
     end
   end
 
-  return AutoSession.restore_session_file(session_path, opts)
+  local previous = AutoSession.manually_named_session
+  AutoSession.manually_named_session = Config.single_session_mode
+    or (session_name ~= nil and escaped_session_name ~= get_session_file_name(nil))
+  local restored = AutoSession.restore_session_file(session_path, opts)
+  if not restored then
+    AutoSession.manually_named_session = previous
+  end
+  return restored
 end
 
 ---Handles errors on restore. Will ignore fold errors but will pop a notification for all other
@@ -871,7 +859,13 @@ end
 ---@param opts? RestoreOpts|nil restore options
 ---@return boolean Was a session restored
 function AutoSession.restore_session_file(session_path, opts)
-  if is_command_file(session_path) or Lib.is_native_session(extra_path(session_path)) then
+  -- Validate before hooks, LSP shutdown or clearing windows. An empty file
+  -- can be sourced successfully and still destroy the user's layout.
+  if not Lib.is_complete_session(session_path) then
+    Lib.logger.error("Refusing to restore an incomplete or unreadable session: " .. session_path)
+    return false
+  end
+  if vim.endswith(session_path, ".vim") and conflicting_layout(session_path) then
     Lib.logger.error("Cannot restore a layout that overlaps an extra-command file: " .. session_path)
     return false
   end

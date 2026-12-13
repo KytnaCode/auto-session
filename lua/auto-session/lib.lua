@@ -399,21 +399,44 @@ function Lib.is_named_session(session_file_name)
   return not session_file_name:find("^/.*")
 end
 
----Read a bounded prefix, even for long lines of serialized extra data.
----Return nil on failure so callers never mistake an unreadable file for extra commands.
----@return boolean? native
-function Lib.is_native_session(path)
+-- Keep inspection bounded even for very large layouts. An incomplete first
+-- line may itself be valid Vimscript, so check for a torn native header too.
+local function inspect_script(path, check_footer)
   local stat = uv.fs_stat(path)
   if not stat or stat.type ~= "file" then
-    return nil
+    return nil, false
   end
   local fd = uv.fs_open(path, "r", 0)
   if not fd then
-    return nil
+    return nil, false
   end
-  local header = uv.fs_read(fd, 128, 0)
+  local head = uv.fs_read(fd, 128, 0)
+  local first = head and head:match("^[^\r\n]*")
+  local native = first and first:match("^%s*let%s+SessionLoad%s*=%s*1%s*$") ~= nil
+  local complete = head ~= nil and head ~= ""
+  if check_footer and complete then
+    if native then
+      local tail = uv.fs_read(fd, 1024, math.max(0, stat.size - 1024))
+      complete = tail ~= nil and tail:match("\nunlet SessionLoad\r?\n") ~= nil
+    elseif stat.size == #first and vim.startswith("let SessionLoad = 1", first) then
+      complete = false
+    end
+  end
   uv.fs_close(fd)
-  return header and header:match("^%s*let%s+SessionLoad%s*=%s*1%f[%D]") ~= nil
+  return native, complete
+end
+
+---Return nil on failure so callers never treat an unreadable file as extra commands.
+---@return boolean? native
+function Lib.is_native_session(path)
+  return (inspect_script(path, false))
+end
+
+---Allow custom scripts on restore. Only newly generated sessions must be native.
+---@return boolean
+function Lib.is_complete_session(path, require_native)
+  local native, complete = inspect_script(path, true)
+  return complete and (not require_native or native == true)
 end
 
 -- A name ending in x.vim can also be another layout's extra commands.

@@ -37,17 +37,7 @@ local function serialize(file)
     end
   end
 
-  -- Check the edges of the newly generated file only. Existing sessions
-  -- can contain arbitrary user scripts.
-  local size = assert(uv.fs_stat(file)).size
-  local fd = assert(uv.fs_open(file, "r", 0))
-  local header = uv.fs_read(fd, 32, 0)
-  local tail = uv.fs_read(fd, 256, math.max(0, size - 256))
-  assert(uv.fs_close(fd))
-  assert(
-    header and header:match("^let SessionLoad = 1\r?\n") and tail and tail:match("\nunlet SessionLoad\r?\n"),
-    "Incomplete session: " .. file
-  )
+  assert(require("auto-session.lib").is_complete_session(file, true), "Incomplete session: " .. file)
 end
 
 -- A post-write or extra-data callback may yield to another editor. Do
