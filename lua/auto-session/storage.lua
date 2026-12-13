@@ -56,9 +56,13 @@ end
 -- Adjacent x.vim names share a lock. Stage outside it, then recheck and
 -- mutate under it. Never guess whether a lock belongs to a dead process.
 local held = {}
-function M.locked(path, fn, try_once)
+local function lock_path(path)
   local stem = vim.fs.basename(path):lower():gsub("x*%.vim$", "")
-  local lock = vim.fs.joinpath(vim.fs.dirname(path), ".save-" .. vim.fn.sha256(stem):sub(1, 16) .. ".lock")
+  return vim.fs.joinpath(vim.fs.dirname(path), ".save-" .. vim.fn.sha256(stem):sub(1, 16) .. ".lock")
+end
+
+function M.locked(path, fn, try_once)
+  local lock = lock_path(path)
   local attempts = try_once and 1 or 100
   for i = 1, attempts do
     local acquired, err, code = uv.fs_mkdir(lock, 448)
@@ -164,17 +168,98 @@ function M.expire(path, cutoff)
   end, true)
 end
 
+-- The layout comes last. Neovim can immediately source its x.vim file
+-- once the new script becomes visible.
+local function session_files(path)
+  local files = { M.extra_path(path), path .. ".shada" }
+  for _, item in ipairs(Config.companion_files or {}) do
+    table.insert(files, path .. item.suffix)
+  end
+  table.insert(files, path)
+  return files
+end
+
+local function free_destination(dest)
+  local files = session_files(dest)
+  assert(not M.conflicting_layout(dest), "Overlapping session files: " .. dest)
+  for _, file in ipairs(files) do
+    assert(not M.entry(file), "Existing session or companion: " .. file)
+  end
+  return files
+end
+
 function M.copy(source, dest)
   return M.locked(dest, function()
-    assert(
-      not M.conflicting_layout(dest) and not M.entry(M.extra_path(dest)) and not M.entry(dest .. ".shada"),
-      "Session name conflicts with an existing session or companion: " .. dest
-    )
-    for _, item in ipairs(Config.companion_files or {}) do
-      assert(not M.entry(dest .. item.suffix), "Existing session metadata: " .. dest .. item.suffix)
-    end
+    free_destination(dest)
     assert(uv.fs_copyfile(source, dest, { excl = true }))
     return true
+  end)
+end
+
+-- Link first so a concurrent creation cannot be overwritten and every
+-- original remains available until the complete destination exists. On a
+-- filesystem without hard links, leave the old names for manual recovery.
+local function migrate_locked(source, dest)
+  local targets = free_destination(dest)
+  local files, versions = session_files(source), {}
+  for i, file in ipairs(files) do
+    local stat = M.entry(file)
+    assert(not stat or (stat.type == "file" and stat.nlink == 1), "Unsafe legacy file: " .. file)
+    versions[i] = stat
+  end
+  assert(versions[#files] and Lib.is_complete_session(source), "Missing or incomplete legacy session: " .. source)
+  assert(not M.conflicting_layout(source), "Overlapping legacy layout: " .. source)
+
+  local linked = {}
+  local ok, err = pcall(function()
+    for i, file in ipairs(files) do
+      assert(M.same_version(versions[i], M.entry(file)), "Legacy file changed: " .. file)
+      if versions[i] then
+        assert(uv.fs_link(file, targets[i]))
+        -- Creating a link updates ctime. Snapshot again for cleanup.
+        local current = assert(M.entry(file))
+        assert(current.dev == versions[i].dev and current.ino == versions[i].ino, "Replaced legacy file: " .. file)
+        linked[i] = current
+      end
+    end
+    for i, target in ipairs(targets) do
+      assert(M.same_version(linked[i], M.entry(target)), "Migration destination changed: " .. target)
+      assert(M.same_version(linked[i], M.entry(files[i])), "Legacy file changed: " .. files[i])
+    end
+    assert(uv.fs_unlink(source))
+  end)
+
+  -- On success retire the old companions. On failure remove only the
+  -- links we created, starting with the new primary if it was published.
+  for i = ok and #files - 1 or #files, 1, -1 do
+    if linked[i] then
+      local file = ok and files[i] or targets[i]
+      if M.same_version(linked[i], uv.fs_lstat(file)) then
+        local removed, failure = uv.fs_unlink(file)
+        if not removed then
+          Lib.logger.warn("Could not remove migration link: " .. tostring(failure))
+        end
+      end
+    end
+  end
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function M.migrate(source, dest)
+  -- Take both locks in a stable order. Adjacent names can share a lock.
+  local first, second = source, dest
+  if lock_path(first) > lock_path(second) then
+    first, second = second, first
+  end
+  M.locked(first, function()
+    if lock_path(first) == lock_path(second) then
+      return migrate_locked(source, dest)
+    end
+    M.locked(second, function()
+      migrate_locked(source, dest)
+    end)
   end)
 end
 

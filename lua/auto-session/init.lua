@@ -931,34 +931,10 @@ function AutoSession.restore_session(session_name, opts)
       return false
     end
 
-    if
-      Storage.conflicting_layout(session_path)
-      or Storage.conflicting_layout(legacy_session_path)
-      or not Lib.is_complete_session(legacy_session_path)
-    then
-      Lib.logger.error("Refusing to migrate incomplete or overlapping session files: " .. legacy_session_path)
+    local ok, err = pcall(Storage.migrate, legacy_session_path, session_path)
+    if not ok then
+      Lib.logger.error("Cannot migrate session " .. legacy_session_path .. ": " .. tostring(err))
       return false
-    end
-    Lib.logger.debug("restore_session renaming legacy session: " .. legacy_escaped_session_name)
-    ---@diagnostic disable-next-line: undefined-field
-    if not uv.fs_rename(legacy_session_path, session_path) then
-      Lib.logger.debug(
-        "restore_session rename failed!",
-        { session_path = session_path, legacy_session_path = legacy_session_path }
-      )
-      return false
-    end
-
-    -- Check for user commands
-    local legacy_user_commands_path = Storage.extra_path(legacy_session_path)
-    local user_commands_path = Storage.extra_path(session_path)
-
-    -- Keep an existing destination and never migrate a neighboring layout.
-    if Lib.is_extra_commands(legacy_user_commands_path) then
-      if vim.fn.filereadable(user_commands_path) == 0 then
-        Lib.logger.debug("restore_session Renaming legacy user commands" .. legacy_user_commands_path)
-        uv.fs_rename(legacy_user_commands_path, user_commands_path)
-      end
     end
   end
 
