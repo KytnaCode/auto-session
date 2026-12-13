@@ -140,8 +140,8 @@ describe("Config with extra session commands", function()
   end)
 
   it("can correctly differentiate x.vim session and xx.vim custom commands", function()
-    assert.True(Lib.is_session_file(TL.session_dir .. TL.default_session_name .. ".vim"))
-    assert.False(Lib.is_session_file(TL.session_dir .. TL.default_session_name .. "x.vim"))
+    assert.True(Lib.is_session_file(TL.default_session_path))
+    assert.False(Lib.is_session_file(default_extra_cmds_path))
     assert.True(Lib.is_session_file(TL.session_dir .. session_name .. ".vim"))
     assert.False(Lib.is_session_file(TL.session_dir .. session_name .. "x.vim"))
   end)
@@ -171,7 +171,9 @@ describe("Config with extra session commands", function()
   it("doesn't delete a session if it is also called x", function()
     ---@diagnostic disable-next-line: missing-parameter
     vim.cmd("AutoSession save " .. session_name)
-    vim.cmd("AutoSession save " .. "xx")
+    -- Simulate adjacent layouts from an older installation. Saving this
+    -- overlap through AutoSession is now refused before either file changes.
+    vim.cmd("mksession! " .. vim.fn.fnameescape(extra_cmds_path))
 
     assert.equals(1, vim.fn.filereadable(session_path))
 

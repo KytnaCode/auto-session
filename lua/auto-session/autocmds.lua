@@ -9,33 +9,15 @@ local function complete_session(arg_lead, cmd_line, cursor_pos)
   return Lib.complete_session_for_dir(AutoSession.get_root_dir(), arg_lead, cmd_line, cursor_pos)
 end
 
---- Deletes sessions where the original directory no longer exists
+---Only purge a missing directory. A permissions error is not evidence of absence.
 local function purge_orphaned_sessions()
-  local orphaned_sessions = {}
-
-  local session_files = Lib.get_session_list(AutoSession.get_root_dir())
-  for _, session in ipairs(session_files) do
-    if
-      not Lib.is_named_session(session.session_name)
-      -- don't want any annotations (e.g. git branch)
-      and vim.fn.isdirectory(session.display_name_component) == Lib._VIM_FALSE
-    then
-      Lib.logger.debug("purge: " .. session.session_name)
-      table.insert(orphaned_sessions, session.session_name)
+  for _, session in ipairs(Lib.get_session_list(AutoSession.get_root_dir())) do
+    if not Lib.is_named_session(session.session_name) then
+      local _, _, code = vim.uv.fs_stat(session.display_name_component)
+      if code == "ENOENT" or code == "ENOTDIR" then
+        AutoSession.delete_session_file(session.path, session.display_name)
+      end
     end
-  end
-
-  if Lib.is_empty_table(orphaned_sessions) then
-    Lib.logger.info("Nothing to purge")
-    return
-  end
-
-  for _, session_name in ipairs(orphaned_sessions) do
-    Lib.logger.info("Purging: ", session_name)
-    local escaped_session = Lib.escape_session_name(session_name)
-    local session_path = string.format("%s/%s.vim", AutoSession.get_root_dir(), escaped_session)
-    Lib.logger.debug("purging: " .. session_path)
-    vim.fn.delete(Lib.expand(session_path))
   end
 end
 
