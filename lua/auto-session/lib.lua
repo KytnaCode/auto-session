@@ -258,44 +258,38 @@ function Lib.expand(file_or_dir)
   return vim.fn.expand(file_or_dir, true)
 end
 
----Iterate over the tabpages and then the windows and close any window that has a buffer that isn't backed by
----a real file
+---Close unsupported windows across all tabs before automatic saves.
+---Type exemptions apply first. A callback can then distinguish individual
+---panes with otherwise identical buffer options.
 ---@param opts? boolean|AutoSession.CloseUnsupportedWindowsOpts
 function Lib.close_unsupported_windows(opts)
-  local preserve_filetypes = {}
-  local preserve_buftypes = {}
-
-  if type(opts) == "table" then
-    preserve_filetypes = opts.preserve_filetypes or {}
-    preserve_buftypes = opts.preserve_buftypes or {}
+  local policy = type(opts) == "table" and opts or {}
+  local api = vim.api
+  local function should_close(win, buf)
+    local bo = vim.bo[buf]
+    return bo.buftype ~= "terminal"
+      and not bo.modified
+      and not vim.tbl_contains(policy.preserve_buftypes or {}, bo.buftype)
+      and not vim.tbl_contains(policy.preserve_filetypes or {}, bo.filetype)
+      and vim.fn.filereadable(api.nvim_buf_get_name(buf)) == 0
+      and not (policy.preserve_window and policy.preserve_window(win, buf))
   end
 
-  local tabpages = vim.api.nvim_list_tabpages()
-  for _, tabpage in ipairs(tabpages) do
-    local windows = vim.api.nvim_tabpage_list_wins(tabpage)
-    for _, window in ipairs(windows) do
-      -- Never try to close the last window of the last tab
-      if vim.fn.tabpagenr("$") == 1 and vim.fn.winnr("$") == 1 then
-        return
-      end
-      -- Sometimes closing one window can affect another so wrap in pcall
-      local success, buffer = pcall(vim.api.nvim_win_get_buf, window)
-      if success then
-        ---@cast buffer integer
-        local file_name = vim.api.nvim_buf_get_name(buffer)
-        local buf_type = vim.api.nvim_get_option_value("buftype", { buf = buffer })
-        local file_type = vim.api.nvim_get_option_value("filetype", { buf = buffer })
-        -- Lib.logger.debug("file_name: " .. file_name .. " buf_type: " .. buf_type)
-        local preserve_window = vim.tbl_contains(preserve_buftypes, buf_type)
-          or vim.tbl_contains(preserve_filetypes, file_type)
-
-        if vim.fn.filereadable(file_name) == 0 and buf_type ~= "terminal" and not preserve_window then
-          Lib.logger.debug("closing window: " .. window .. " file_name: " .. file_name .. " buf_type: " .. buf_type)
-
-          vim.api.nvim_win_close(window, true)
+  -- Closing one pane can dispose of another. A callback can also replace
+  -- the displayed buffer. Never force a close, even on the final window.
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if api.nvim_win_is_valid(win) then
+      local buf = api.nvim_win_get_buf(win)
+      if
+        should_close(win, buf)
+        and api.nvim_win_is_valid(win)
+        and api.nvim_win_get_buf(win) == buf
+        and not vim.bo[buf].modified
+      then
+        local ok, err = pcall(api.nvim_win_close, win, false)
+        if not ok then
+          Lib.logger.debug("Could not close unsupported window: " .. tostring(err))
         end
-      else
-        Lib.logger.debug("Windows: " .. vim.inspect(windows) .. " window is no longer valid: " .. window)
       end
     end
   end
@@ -989,7 +983,7 @@ function Lib.close_ignored_filetypes(ignored_filetypes)
   for _, buf in ipairs(buffers) do
     if vim.api.nvim_buf_is_loaded(buf) then
       local buf_ft = vim.bo[buf].filetype
-      if buf_ft and vim.tbl_contains(filetypes_to_ignore, buf_ft) then
+      if not vim.bo[buf].modified and vim.tbl_contains(filetypes_to_ignore, buf_ft) then
         close_buffer(buf)
       end
     end

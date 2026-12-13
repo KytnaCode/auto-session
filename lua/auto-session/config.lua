@@ -4,6 +4,7 @@ local M = {}
 ---@class AutoSession.CloseUnsupportedWindowsOpts
 ---@field preserve_filetypes? string[]
 ---@field preserve_buftypes? string[]
+---@field preserve_window? fun(winid:integer, bufnr:integer): boolean Return true to keep a specific window
 
 ---@toc toc
 
@@ -338,6 +339,12 @@ function M.setup(config)
 
   -- capture any old config names
   check_old_config_names(M.options_without_defaults)
+
+  local windows = M.options_without_defaults.close_unsupported_windows
+  if type(windows) == "table" then
+    local keep = windows.preserve_window
+    assert(keep == nil or type(keep) == "function", "preserve_window must be a function")
+  end
 
   local policy = M.options_without_defaults.should_autosave
   assert(policy == nil or type(policy) == "function", "should_autosave must be a function")
