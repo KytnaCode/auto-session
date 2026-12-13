@@ -40,6 +40,13 @@ describe("The args single dir enabled config", function()
   })
   TL.clearSessionFilesAndBuffers()
 
+  before_each(function()
+    -- Each case models a fresh launch. Keep the saved files, but never
+    -- carry the previous process's active session into the next startup.
+    vim.v.this_session = ""
+    as.manually_named_session = false
+  end)
+
   it("can save a session", function()
     vim.cmd("e " .. TL.test_file)
 

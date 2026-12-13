@@ -117,8 +117,7 @@ describe("The args files enabled config", function()
 
     c.auto_save = false
 
-    assert.equals(false, TL.sessionHasFile(TL.default_session_path, TL.other_file))
-    assert.equals(false, TL.sessionHasFile(TL.default_session_path, TL.test_file))
+    assert.equals(0, vim.fn.filereadable(TL.default_session_path))
   end)
 
   it("does autosave a session when args_allow_files_auto_save returns true", function()
