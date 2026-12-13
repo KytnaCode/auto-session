@@ -855,6 +855,21 @@ Error: ]] .. error_msg)
   return false
 end
 
+-- :silent can accept the default answer to a confirmation prompt. When
+-- re-editing a preserved draft this would write it to disk without asking.
+local function source_session(cmd)
+  local protect = vim.o.confirm and Lib.has_modified_buffers()
+  if protect then
+    vim.o.confirm = false
+  end
+  ---@diagnostic disable-next-line: param-type-not-match
+  local ok, result = pcall(vim.cmd, cmd)
+  if protect then
+    vim.o.confirm = true
+  end
+  return ok, result
+end
+
 ---Restores a session from a specific file
 ---@param session_path string The session file to load
 ---@param opts? RestoreOpts|nil restore options
@@ -931,8 +946,7 @@ function AutoSession.restore_session_file(session_path, opts)
     end
   end
 
-  ---@diagnostic disable-next-line: param-type-not-match
-  local success, result = pcall(vim.cmd, "silent " .. cmd)
+  local success, result = source_session("silent " .. cmd)
 
   -- A silent! retry may recover part of the layout. Keep the original
   -- failure for the error handler, which decides whether autosave is safe.
@@ -940,8 +954,7 @@ function AutoSession.restore_session_file(session_path, opts)
     Lib.conditional_buffer_wipeout(Config.preserve_buffer_on_restore)
     vim.cmd("silent clearjumps")
 
-    ---@diagnostic disable-next-line: param-type-not-match
-    pcall(vim.cmd, "silent! " .. cmd)
+    source_session("silent! " .. cmd)
   end
 
   if Config.single_session_mode then

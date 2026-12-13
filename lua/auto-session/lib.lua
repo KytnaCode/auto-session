@@ -369,11 +369,19 @@ local function inspect_script(path, check_footer)
   if not stat or stat.type ~= "file" then
     return nil, false
   end
-  local fd = uv.fs_open(path, "r", 0)
+  -- A concurrent replacement between stat and open must not block on a
+  -- FIFO or make us use the size of a different file for the tail read.
+  local flags = bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0)
+  local fd = uv.fs_open(path, flags, 0)
   if not fd then
     return nil, false
   end
-  local head = uv.fs_read(fd, 128, 0)
+  stat = uv.fs_fstat(fd)
+  if not stat or stat.type ~= "file" then
+    uv.fs_close(fd)
+    return nil, false
+  end
+  local head = uv.fs_read(fd, 64, 0)
   local first = head and head:match("^[^\r\n]*")
   local native = first and first:match("^%s*let%s+SessionLoad%s*=%s*1%s*$") ~= nil
   local complete = head ~= nil and head ~= ""
