@@ -273,25 +273,6 @@ function Lib.expand(file_or_dir)
   return vim.fn.expand(file_or_dir, true)
 end
 
-function Lib.has_open_buffers()
-  local result = false
-  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.fn.bufloaded(bufnr) then
-      local bufname = vim.api.nvim_buf_get_name(bufnr)
-      if bufname ~= "" then
-        if vim.fn.bufwinnr(bufnr) ~= -1 then
-          if result then
-            result = true
-            Lib.logger.debug("There are buffer(s) present: ")
-          end
-          Lib.logger.debug({ bufname = bufname })
-        end
-      end
-    end
-  end
-  return result
-end
-
 ---Iterate over the tabpages and then the windows and close any window that has a buffer that isn't backed by
 ---a real file
 ---@param opts? boolean|AutoSession.CloseUnsupportedWindowsOpts

@@ -84,18 +84,29 @@ local function setup_dirchanged_autocmds()
         return
       end
 
-      -- all buffers should've been deleted in `DirChangedPre`, something probably went wrong
-      if Lib.has_open_buffers() then
-        Lib.logger.debug("Cancelling session restore")
-        return
-      end
-
       -- If we're restoring a session with a terminal, we can get an
       -- "Invalid argument: buftype=terminal" error when restoring the
       -- session directly in this callback. To workaround, we schedule
       -- the restore for the next run of the event loop
       vim.schedule(function()
-        AutoSession.auto_restore_session()
+        -- Saving a layout does not save edits. A restore wipes buffers,
+        -- and a later exit could overwrite the incoming project instead.
+        if
+          Config.enabled
+          and Config.auto_restore
+          and Lib.has_modified_buffers()
+          and AutoSession.session_exists_for_cwd()
+        then
+          Config.auto_save = false
+          vim.notify(
+            "Unsaved changes. Skipped directory restore and disabled autosave. "
+              .. "Save your changes before :AutoSession restore and :AutoSession enable.",
+            vim.log.levels.WARN
+          )
+          AutoSession.run_cmds("no_restore", false)
+        else
+          AutoSession.auto_restore_session()
+        end
         AutoSession.run_cmds("post_cwd_changed")
       end)
     end,
