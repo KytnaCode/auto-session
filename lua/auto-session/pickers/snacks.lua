@@ -85,13 +85,15 @@ local function open_session_picker()
         end)
       end,
       session_copy = function(picker, item)
+        if not item then
+          return
+        end
         vim.schedule(function()
           local new_name = vim.fn.input("New session name: ", item.text)
           if not new_name or new_name == "" or new_name == item.text then
             return
           end
-          local content = vim.fn.readfile(item.path)
-          vim.fn.writefile(content, AutoSession.get_root_dir() .. Lib.escape_session_name(new_name) .. ".vim")
+          AutoSession.copy_session_file(item.path, new_name)
           picker:find() -- refresh picker
         end)
       end,

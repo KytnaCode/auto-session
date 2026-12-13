@@ -61,14 +61,12 @@ M.copy_session = function(_)
   local action_state = require("telescope.actions.state")
   local selection = action_state.get_selected_entry()
 
-  local new_name = vim.fn.input("New session name: ", selection.session_name)
-
-  if not new_name or new_name == "" then
+  if not selection then
     return
   end
 
-  local content = vim.fn.readfile(selection.path)
-  vim.fn.writefile(content, AutoSession.get_root_dir() .. Lib.escape_session_name(new_name) .. ".vim")
+  local new_name = vim.fn.input("New session name: ", selection.session_name)
+  AutoSession.copy_session_file(selection.path, new_name)
 end
 
 return transform_mod(M)

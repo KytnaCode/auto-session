@@ -412,6 +412,31 @@ local function conflicting_layout(path)
   return false
 end
 
+---Copy a layout for a picker without inheriting or overwriting companions.
+---@private
+---@param source string
+---@param name string
+---@return boolean
+function AutoSession.copy_session_file(source, name)
+  if not name or name == "" then
+    return false
+  end
+  local dest = AutoSession.get_root_dir() .. get_session_file_name(name)
+  if conflicting_layout(dest) or uv.fs_lstat(extra_path(dest)) or uv.fs_lstat(dest .. ".shada") then
+    Lib.logger.error("Session name conflicts with an existing session or companion: " .. name)
+    return false
+  end
+
+  -- Check for an existing destination as part of the copy, even if another
+  -- editor created it while the prompt was open.
+  local ok, err = uv.fs_copyfile(source, dest, { excl = true })
+  if not ok then
+    Lib.logger.error("Cannot copy session: " .. tostring(err))
+    return false
+  end
+  return true
+end
+
 ---Calls a hook to get any user/extra commands and if any, saves them to *x.vim
 ---@param session_path string The path of the session file to save the extra params for
 ---@param session_name string The name of the session being saved

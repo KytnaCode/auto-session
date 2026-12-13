@@ -72,8 +72,7 @@ local function on_copy_session(selected)
   if not new_name or new_name == "" or new_name == selected[1] then
     return
   end
-  local content = vim.fn.readfile(session.path)
-  vim.fn.writefile(content, AutoSession.get_root_dir() .. Lib.escape_session_name(new_name) .. ".vim")
+  AutoSession.copy_session_file(session.path, new_name)
 end
 
 ---Map Vim-style modifier keys to fzf-lua notation
