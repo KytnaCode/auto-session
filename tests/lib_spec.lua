@@ -14,7 +14,7 @@ describe("Lib / Helper functions", function()
 
     local session_dir_no_slash = TL.session_dir:gsub("/$", "")
 
-    if vim.fn.has("win32") then
+    if vim.fn.has("win32") == 1 then
       session_dir_no_slash = session_dir_no_slash:gsub("\\$", "")
     end
 
@@ -422,7 +422,7 @@ describe("Lib / Helper functions", function()
       local home = vim.fs.normalize(vim.fn.expand("~"))
       local pattern = Lib.glob_to_pattern("~/.config/*")
       -- Should start with home directory (escaped for pattern matching)
-      assert.is_not_nil(string.find(pattern, "^%^" .. vim.pesc(home)))
+      assert.True(vim.startswith(pattern, "^" .. vim.pesc(home)))
     end)
 
     it("glob_to_pattern removes trailing slashes", function()

@@ -1,4 +1,4 @@
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 local readme_path = "README.md"
 local config_path = "lua/auto-session/config.lua"

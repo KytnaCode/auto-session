@@ -2,7 +2,7 @@ local AutoSession = require("auto-session")
 local Config = require("auto-session.config")
 local Lib = require("auto-session.lib")
 
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 local M = {}
 

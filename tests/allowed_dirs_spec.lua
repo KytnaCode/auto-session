@@ -4,7 +4,7 @@ TL.clearSessionFilesAndBuffers()
 
 describe("The allowed dirs config", function()
   local original_cwd
-  local uv = vim.uv or vim.loop
+  local uv = vim.uv
 
   before_each(function()
     TL.clearSessionFilesAndBuffers()

@@ -33,8 +33,8 @@ describe("The last loaded session config", function()
 
     vim.cmd("e " .. TL.other_file)
 
-    -- Sleep for 1.5 seconds since the time comparison is seconds based
-    vim.loop.sleep(1500)
+    local older = os.time() - 60
+    assert(vim.uv.fs_utime(TL.default_session_path, older, older))
 
     vim.cmd("AutoSession save " .. TL.named_session_name)
 

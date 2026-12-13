@@ -30,8 +30,8 @@ describe("Legacy file name support", function()
     assert.equals(1, vim.fn.filereadable(TL.default_session_path))
     assert.equals(1, vim.fn.filereadable(default_extra_cmds_path))
 
-    vim.loop.fs_rename(TL.default_session_path, TL.default_session_path_legacy)
-    vim.loop.fs_rename(default_extra_cmds_path, legacy_extra_cmds_path)
+    vim.uv.fs_rename(TL.default_session_path, TL.default_session_path_legacy)
+    vim.uv.fs_rename(default_extra_cmds_path, legacy_extra_cmds_path)
 
     print(TL.default_session_path_legacy)
     assert.True(as.session_exists_for_cwd())
@@ -72,7 +72,7 @@ describe("Legacy file name support", function()
     as.save_session()
     assert.equals(1, vim.fn.filereadable(TL.default_session_path))
 
-    vim.loop.fs_rename(TL.default_session_path, TL.default_session_path_legacy)
+    vim.uv.fs_rename(TL.default_session_path, TL.default_session_path_legacy)
 
     print(TL.default_session_path_legacy)
     assert.equals(1, vim.fn.filereadable(TL.default_session_path_legacy))

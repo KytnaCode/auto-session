@@ -180,7 +180,7 @@ describe("The default config", function()
     vim.cmd("AutoSession save " .. TL.named_session_name)
     assert.equals(1, vim.fn.filereadable(TL.named_session_path))
 
-    local session_name = vim.fn.getcwd():gsub("session$", "session/doesnotexist")
+    local session_name = vim.fs.joinpath(vim.fn.getcwd(), "doesnotexist")
 
     vim.cmd("AutoSession save " .. session_name)
     assert.equals(1, vim.fn.filereadable(TL.makeSessionPath(session_name)))

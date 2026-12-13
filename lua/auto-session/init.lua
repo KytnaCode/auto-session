@@ -1,7 +1,7 @@
 local Lib = require("auto-session.lib")
 local Config = require("auto-session.config")
 
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 ----------- Setup ----------
 
@@ -14,6 +14,10 @@ local launch_argv = nil
 ---Setup function for AutoSession
 ---@param config AutoSession.Config|nil Config for auto session
 function AutoSession.setup(config)
+  if vim.fn.has("nvim-0.12") == 0 then
+    error("auto-session requires Neovim 0.12 or newer", 2)
+  end
+
   Config.setup(config)
   Lib.logger.debug("Config at start of setup", tostring(Config))
   Config.check(Lib.logger)

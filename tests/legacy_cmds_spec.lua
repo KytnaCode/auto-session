@@ -141,7 +141,7 @@ describe("legacy_cmds=true", function()
     vim.cmd("SessionSave " .. TL.named_session_name)
     assert.equals(1, vim.fn.filereadable(TL.named_session_path))
 
-    local session_name = vim.fn.getcwd():gsub("session$", "session/doesnotexist")
+    local session_name = vim.fs.joinpath(vim.fn.getcwd(), "doesnotexist")
 
     vim.cmd("SessionSave " .. session_name)
     assert.equals(1, vim.fn.filereadable(TL.makeSessionPath(session_name)))

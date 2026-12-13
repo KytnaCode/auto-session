@@ -3,7 +3,7 @@ local TL = require("tests/test_lib")
 local stub = require("luassert.stub")
 local Lib = require("auto-session.lib")
 
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 local function make_symlink_dirs()
   local base = vim.fn.tempname()

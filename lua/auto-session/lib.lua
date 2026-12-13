@@ -6,7 +6,7 @@ local Lib = {
   _VIM_TRUE = 1,
 }
 
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 ---Returns the current session name. For an automatically generated session name, it
 ---will just be the same as vim.fn.getcwd(). For a named session, it will be the name

@@ -13,7 +13,7 @@ describe("Failed session deletion", function()
     end
 
     as.setup({
-      save_and_restore_shada = vim.fn.has("nvim-0.11") == 1,
+      save_and_restore_shada = true,
       save_extra_cmds = {
         function()
           return "let g:restored = 1"
@@ -30,10 +30,7 @@ describe("Failed session deletion", function()
     assert.True(as.save_session(name))
 
     local path = vim.v.this_session
-    local files = { path, (path:gsub("%.vim$", "x.vim")) }
-    if vim.fn.has("nvim-0.11") == 1 then
-      table.insert(files, path .. ".shada")
-    end
+    local files = { path, (path:gsub("%.vim$", "x.vim")), path .. ".shada" }
     local contents = {}
     for _, file in ipairs(files) do
       contents[file] = vim.fn.readfile(file, "b")

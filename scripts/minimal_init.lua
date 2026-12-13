@@ -15,7 +15,7 @@ for _, name in ipairs({ "config", "data", "state", "cache" }) do
 end
 
 -- add all plugins to path
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 local handle = uv.fs_scandir(vim.fn.expand(plugin_root))
 while handle do
   local file, type = uv.fs_scandir_next(handle)

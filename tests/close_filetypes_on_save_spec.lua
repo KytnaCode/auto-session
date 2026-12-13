@@ -69,6 +69,10 @@ describe("Close filetypes on save", function()
   it("does not save a checkhealth buffer", function()
     vim.cmd("e " .. TL.test_file) -- this is a text file
     vim.cmd("checkhealth auto-session")
+    -- Newer builds assign the health buffer's filetype asynchronously.
+    assert.True(vim.wait(2000, function()
+      return vim.bo.filetype == "checkhealth"
+    end))
 
     as.setup({
       close_filetypes_on_save = { "checkhealth" }, -- or empty if ignoring checkhealth is the default as suggested above

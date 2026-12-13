@@ -119,7 +119,7 @@ describe("The git config", function()
     assert.equals(1, vim.fn.filereadable(branch_session_path))
     local legacy_branch_session_path = TL.session_dir .. TL.legacyEscapeSessionName(vim.fn.getcwd() .. "_main.vim")
 
-    vim.loop.fs_rename(branch_session_path, legacy_branch_session_path)
+    vim.uv.fs_rename(branch_session_path, legacy_branch_session_path)
 
     assert.equals(1, vim.fn.filereadable(legacy_branch_session_path))
     assert.equals(0, vim.fn.filereadable(branch_session_path))
@@ -223,7 +223,7 @@ describe("The git config", function()
     local repo_root = vim.fn.getcwd()
     local nested_dir = repo_root .. "/nested"
     vim.fn.mkdir(nested_dir, "p")
-    local uv = vim.uv or vim.loop
+    local uv = vim.uv
 
     local watcher
     watcher = {
