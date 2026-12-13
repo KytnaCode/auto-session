@@ -59,6 +59,7 @@ local defaults = {
   -- Saving / restoring
   enabled = true, -- Enables/disables auto creating, saving and restoring
   auto_save = true, -- Enables/disables auto saving session on exit
+  atomic_save = false, -- Write session scripts to a temporary file and rename them into place
   auto_restore = true, -- Enables/disables auto restoring session on start
   auto_create = true, -- Enables/disables auto creating new session files. Can be a function that returns true if a new session file should be allowed
   auto_restore_last_session = false, -- On startup, loads the last saved session if session for cwd does not exist
@@ -139,6 +140,7 @@ local defaults = {
 ---Saving / restoring
 ---@field enabled? boolean
 ---@field auto_save? boolean
+---@field atomic_save? boolean
 ---@field auto_restore? boolean
 ---@field auto_create? boolean|fun(): should_create_session:boolean
 ---@field auto_restore_last_session? boolean
@@ -286,6 +288,14 @@ Session naming:
 - You can manually name a session with `:AutoSession save my_session`. Manually named sessions can't be auto-restored but once restored they will be used for autosaving.
 - The current git branch can optionally be included in the session name.
 - You can also set a custom function that returns a string to include in the session name so you have different sessions for `cwd` per tmux session, window, etc.
+
+### Atomic saves
+
+Set `atomic_save = true` to write a temporary script beside the session and rename it into place. If writing or renaming fails, the previous session and its companions stay intact. This requires a writable session directory. The last successful rename wins when two editors save the same name.
+
+This option keeps live argument lists intact. Neovim saves them with the layout, so restoring can bring back files that are still in an argument list. Replacement follows symlinks, requires a same-filesystem rename and refuses read-only or multiply linked files. It preserves existing Unix permission bits. Other metadata such as ACLs can change.
+
+ShaDa and extra commands are written separately after the script. If either write fails, `save_session()` reports the error and returns `false` without running `post_save_cmds`. The new script stays in place. An abrupt exit may leave a hidden staging file.
 
 ## 🔭 Session Picker
 
