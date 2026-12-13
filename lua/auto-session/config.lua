@@ -22,17 +22,17 @@ local M = {}
 ---@field single_session_mode? boolean
 ---
 ---Filtering
----@field suppressed_dirs? table
----@field allowed_dirs? table
----@field bypass_save_filetypes? table
----@field close_filetypes_on_save? table
+---@field suppressed_dirs? string[]
+---@field allowed_dirs? string[]
+---@field bypass_save_filetypes? string[]
+---@field close_filetypes_on_save? string[]
 ---@field close_unsupported_windows? boolean|AutoSession.CloseUnsupportedWindowsOpts
 ---@field preserve_buffer_on_restore? fun(bufnr:number): preserve_buffer:boolean
 ---
 ---Git / Session naming
 ---@field git_use_branch_name? boolean|fun(path:string?): branch_name:string|nil
 ---@field git_auto_restore_on_branch_change? boolean
----@field custom_session_tag? fun(session_name:string): tag:string
+---@field custom_session_tag? fun(session_name:string): tag:string|nil
 ---@field resolve_symlinks? boolean
 ---
 ---Deleting
@@ -45,22 +45,34 @@ local M = {}
 ---
 ---Argument handling
 ---@field args_allow_single_directory? boolean
----@field args_allow_files_auto_save? boolean|fun(): disable_auto_save:boolean
+---@field args_allow_files_auto_save? boolean|fun(): allow_auto_save:boolean
 ---
 ---Misc
----@field log_level? string|integer
+---@field log_level? "debug"|"info"|"warn"|"error"|integer
 ---@field root_dir? string
 ---@field show_auto_restore_notif? boolean
----@field restore_error_handler? fun(error_msg:string): disable_auto_save:boolean
+---@field restore_error_handler? fun(error_msg:string): keep_auto_save:boolean
 ---@field continue_restore_on_error? boolean
 ---@field lsp_stop_on_restore? boolean|fun()
----@field save_and_restore_shada? boolean Store registers, marks and history in a per-session ShaDa file
+---@field save_and_restore_shada? boolean
 ---@field lazy_support? boolean
 ---@field legacy_cmds? boolean
 ---
 ---@field session_lens? SessionLens
 ---
----Session Lens Config
+---Hooks
+---@field pre_save_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic save
+---@field post_save_cmds? (string|fun(session_name:string))[] Called after a successful save
+---@field pre_restore_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic restore
+---@field post_restore_cmds? (string|fun(session_name:string))[] Called after a successful restore
+---@field pre_delete_cmds? (string|fun(session_name:string))[] Called before the delete attempt
+---@field post_delete_cmds? (string|fun(session_name:string))[] Called after the primary script is removed
+---@field no_restore_cmds? (string|fun(is_startup:boolean?))[] Called if automatic restore did not load a session
+---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
+---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
+---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---Picker options
 ---@class SessionLens
 ---@field picker? "telescope"|"snacks"|"fzf"|"select"
 ---@field load_on_setup? boolean
@@ -78,77 +90,65 @@ local M = {}
 ---@class SessionControl
 ---@field control_dir? string
 ---@field control_filename? string
----
----Hooks
----@field pre_save_cmds? (string|fun(session_name:string): boolean)[] executes before a session is saved, return false to stop auto-saving
----@field post_save_cmds? (string|fun(session_name:string))[] executes after a session is saved
----@field pre_restore_cmds? (string|fun(session_name:string): boolean)[] executes before a session is restored, return false to stop auto-restoring
----@field post_restore_cmds? (string|fun(session_name:string))[] executes after a session is restored
----@field pre_delete_cmds? (string|fun(session_name:string))[] executes before a session is deleted
----@field post_delete_cmds? (string|fun(session_name:string))[] executes after a session is deleted
----@field no_restore_cmds? (string|fun(is_startup:boolean))[] executes when no session is restored when auto-restoring, happens on startup or possibly on cwd/git branch changes
----@field pre_cwd_changed_cmds? (string|fun())[] executes before cwd is changed if cwd_change_handling is true
----@field post_cwd_changed_cmds? (string|fun())[] executes after cwd is changed if cwd_change_handling is true
----@field save_extra_cmds? (string|fun(session_name:string): string|table|nil)[] executes to get extra data to save with the session
 
 ---@alias HookCmd string|fun(...: any)
 
 ---@type AutoSession.Config
 local defaults = {
   -- Saving / restoring
-  enabled = true, -- Enables/disables auto creating, saving and restoring
-  auto_save = true, -- Enables/disables auto saving session on exit
+  enabled = true, -- Enable automatic session management
+  auto_save = true, -- Save on exit
   atomic_save = false, -- Write session scripts to a temporary file and rename them into place
-  auto_restore = true, -- Enables/disables auto restoring session on start
-  auto_create = true, -- Enables/disables auto creating new session files. Can be a function that returns true if a new session file should be allowed
-  auto_restore_last_session = false, -- On startup, loads the last saved session if session for cwd does not exist
-  cwd_change_handling = false, -- Automatically save/restore sessions when changing directories
-  single_session_mode = false, -- Enable single session mode to keep all work in one session regardless of cwd changes. When enabled, prevents creation of separate sessions for different directories and maintains one unified session. Does not work with cwd_change_handling
+  auto_restore = true, -- Restore on startup
+  auto_create = true, -- Allow new sessions on autosave, or supply a predicate
+  auto_restore_last_session = false, -- Try the most recently saved session if startup restore fails
+  cwd_change_handling = false, -- Save and restore on global directory changes
+  single_session_mode = false, -- Keep one session across directories. Incompatible with cwd_change_handling
 
   -- Filtering
-  suppressed_dirs = nil, -- Suppress session restore/create in certain directories
-  allowed_dirs = nil, -- Allow session restore/create in certain directories
-  bypass_save_filetypes = nil, -- List of filetypes to bypass auto save when the only buffer open is one of the file types listed, useful to ignore dashboards
-  close_filetypes_on_save = { "checkhealth" }, -- Buffers with matching filetypes will be closed before saving
-  close_unsupported_windows = true, -- Close windows that aren't backed by normal file before autosaving a session. Set preserve_filetypes/preserve_buftypes to keep selected unsupported windows open.
-  preserve_buffer_on_restore = nil, -- Function that returns true if a buffer should be preserved when restoring a session
+  suppressed_dirs = nil, -- Skip auto-save and auto-restore for matching paths
+  allowed_dirs = nil, -- Limit auto-save to matching paths
+  bypass_save_filetypes = nil, -- Skip auto-save when all windows match these filetypes
+  close_filetypes_on_save = { "checkhealth" }, -- Close these filetypes before saving
+  close_unsupported_windows = true, -- Close non-file windows on auto-save, or specify exceptions
+  preserve_buffer_on_restore = nil, -- Return true to keep a buffer during restore
 
   -- Git / Session naming
-  git_use_branch_name = false, -- Include git branch name in session name, can also be a function that takes an optional path and returns the name of the branch
-  git_auto_restore_on_branch_change = false, -- Should we auto-restore the session when the git branch changes. Requires git_use_branch_name
-  custom_session_tag = nil, -- Function that can return a string to be used as part of the session name
-  resolve_symlinks = false, -- Resolve symlinks in cwd and single-directory launch arguments before saving/restoring sessions
+  git_use_branch_name = false, -- Include the Git branch, or supply a branch lookup function
+  git_auto_restore_on_branch_change = false, -- Watch Git HEAD. Requires git_use_branch_name
+  custom_session_tag = nil, -- Return an extra tag for a directory session
+  resolve_symlinks = false, -- Resolve directory names and single-directory launch arguments
 
   -- Deleting
-  auto_delete_empty_sessions = true, -- Enables/disables deleting the session if there are only unnamed/empty buffers when auto-saving
-  purge_after_minutes = nil, -- Purge inactive sessions on startup, in minutes (14400 is ten days). Off by default.
+  auto_delete_empty_sessions = true, -- Delete the session on auto-save if only blank buffers remain
+  purge_after_minutes = nil, -- Remove inactive native sessions at startup
 
   -- Saving extra data
-  save_extra_data = nil, -- Function that returns extra data that should be saved with the session. Will be passed to restore_extra_data on restore
-  restore_extra_data = nil, -- Function called when there's extra data saved for a session
+  save_extra_data = nil, -- Return a string to store with the session
+  restore_extra_data = nil, -- Receive the session name and stored string
 
   -- Argument handling
-  args_allow_single_directory = true, -- Follow normal session restore/save logic if launched with a single directory as the only argument. Set to false to skip auto-restore when any argument is passed to Neovim
-  args_allow_files_auto_save = false, -- Allow saving a session even when launched with a file argument (or multiple files/dirs). It does not re-enable auto-restore and can be true or a function that returns true when saving is allowed. See documentation for more detail
+  args_allow_single_directory = true, -- Allow startup restore for a single directory argument
+  args_allow_files_auto_save = false, -- Allow auto-save with file or mixed arguments, or supply a predicate
 
   -- Misc
-  log_level = "error", -- Sets the log level of the plugin (debug, info, warn, error).
-  root_dir = vim.fn.stdpath("data") .. "/sessions/", -- Root dir where sessions will be stored
-  show_auto_restore_notif = false, -- Whether to show a notification when auto-restoring
-  restore_error_handler = nil, -- Function called when there's an error restoring. By default, it ignores fold and help errors otherwise it displays the error and returns false to disable auto_save. Default handler is accessible as require('auto-session').default_restore_error_handler
-  continue_restore_on_error = true, -- Keep loading the session even if there's an error
-  lsp_stop_on_restore = false, -- Should language servers be stopped when restoring a session. Can also be a function that will be called if set. Not called on autorestore from startup
-  save_and_restore_shada = false, -- boolean Store registers, marks and history in a per-session ShaDa file
-  lazy_support = true, -- Automatically detect if Lazy.nvim is being used and wait until Lazy is done to make sure session is restored correctly. Does nothing if Lazy isn't being used
-  legacy_cmds = true, -- Define legacy commands: Session*, Autosession (lowercase s), currently true. Set to false to prevent defining them
+  log_level = "error", -- Use debug, info, warn, error or the corresponding vim.log.levels value
+  root_dir = vim.fn.stdpath("data") .. "/sessions/", -- Directory containing trusted session scripts
+  show_auto_restore_notif = false, -- Notify after an automatic restore
+  restore_error_handler = nil, -- Return false to disable auto-save after a restore error
+  continue_restore_on_error = true, -- Retry sourcing with silent! after an error
+  lsp_stop_on_restore = false, -- Stop LSP clients or run a callback before non-startup restores
+  save_and_restore_shada = false, -- Use per-session registers, marks and history
+  lazy_support = true, -- Wait for the lazy.nvim window to close on startup
+  legacy_cmds = true, -- Register deprecated Session* and Autosession commands
 
   ---@type SessionLens
   session_lens = {
-    picker = nil, -- "telescope"|"snacks"|"fzf"|"select"|nil Pickers are detected automatically but you can also set one manually. Falls back to vim.ui.select
-    load_on_setup = true, -- Only used for telescope, registers the telescope extension at startup so you can use :Telescope session-lens
-    picker_opts = nil, -- Table passed to Telescope / Snacks / Fzf-Lua to configure the picker. See below for more information
-    previewer = "summary", -- 'summary'|'active_buffer'|function - How to display session preview. 'summary' shows a summary of the session, 'active_buffer' shows the contents of the active buffer in the session, or a custom function
-    shorten_paths = true, -- Replace the home directory with ~ in the picker display names
+    picker = nil, -- Detect telescope, fzf, snacks or select
+    load_on_setup = true, -- Register :Telescope session-lens during setup
+    picker_opts = nil, -- Telescope options, Snacks layout or fzf-lua winopts
+    previewer = "summary", -- Use summary, active_buffer or a preview function
+    shorten_paths = true, -- Display the home directory as ~
 
     ---@type SessionLensMappings
     mappings = {
@@ -160,8 +160,8 @@ local defaults = {
 
     ---@type SessionControl
     session_control = {
-      control_dir = vim.fn.stdpath("data") .. "/auto_session/", -- Auto session control dir, for control files, like alternating between two sessions with session-lens
-      control_filename = "session_control.json", -- File name of the session control file
+      control_dir = vim.fn.stdpath("data") .. "/auto_session/", -- Store the current and alternate session paths here
+      control_filename = "session_control.json", -- Picker history filename
     },
   },
 }
@@ -320,7 +320,7 @@ function M.check(logger, show_full_message)
     if show_full_message then
       logger.warn(
         "`vim.o.sessionoptions` must contain 'buffers' otherwise not all buffers will be restored.\n"
-          .. "Recommended setting is:\n\n"
+          .. "Try this setting.\n\n"
           .. 'vim.o.sessionoptions="blank,buffers,curdir,folds,help,tabpages,winsize,winpos,terminal,localoptions"\n'
       )
     else
@@ -333,7 +333,7 @@ function M.check(logger, show_full_message)
     if show_full_message then
       logger.warn(
         "`vim.o.sessionoptions` should contain 'localoptions' to make sure\nfiletype and highlighting work correctly after a session is restored.\n"
-          .. "Recommended setting is:\n\n"
+          .. "Try this setting.\n\n"
           .. 'vim.o.sessionoptions="blank,buffers,curdir,folds,help,tabpages,winsize,winpos,terminal,localoptions"\n'
       )
     else

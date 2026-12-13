@@ -1,35 +1,24 @@
 ---
 name: Bug report
-about: Create a report to help us improve
-title: "[BUG]"
+about: Report a reproducible problem with this fork
+title: "[BUG] "
 labels: bug
-assignees: rmagatti
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+## What happened?
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+Describe the expected result and the actual behavior. Mention whether this was a startup, exit, manual command or picker action.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+## How can we reproduce it?
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+Include a minimal setup, launch arguments and steps using a disposable session directory. For a storage issue, identify which files changed or went missing. Keep a backup before attempting a reproduction.
 
-**Checkhealth**
-Paste the contents of `checkhealth auto-session` here
+## Environment
 
-**Baseline (please complete the following information):**
-- Result of `set sessionoptions?`:
-- OS. e.g `uname -a`:
-- Neovim version `nvim --version`
-- URL to your current config (if public)
+- AutoSession revision and plugin manager
+- Neovim version from `nvim --version` (0.12 or later)
+- OS and filesystem, including any network mounts or symlinks
+- Output from `:set sessionoptions?` and `:checkhealth auto-session`
+- Relevant messages with `log_level = "debug"`
 
-**Additional context**
-Add any other context about the problem here.
+Redact private paths and project data. Avoid uploading session scripts or ShaDa files.

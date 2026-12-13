@@ -1,115 +1,268 @@
-# 🗒️ AutoSession
+# AutoSession
 
-<!-- panvimdoc-ignore-start -->
+Save a Neovim workspace when you quit and reopen it the next time you start in the same directory. A session remembers files, windows, tabs and other layout details from `'sessionoptions'`.
 
-Automatically reopen the files and windows you had open. It's like you never left!
+**Requires Neovim 0.12 or newer.** This is the independently maintained [abhi-k9 fork](https://github.com/abhi-k9/auto-session) of [rmagatti/auto-session](https://github.com/rmagatti/auto-session).
 
-<img alt="demo" src="https://github.com/user-attachments/assets/8a779b99-d556-48a4-bd9f-dc88fb080a8e" width="800">
-  
-[<img alt="GitHub Actions Workflow Status" src="https://img.shields.io/github/actions/workflow/status/rmagatti/auto-session/tests.yml?style=for-the-badge&label=tests">](https://github.com/rmagatti/auto-session/actions/workflows/tests.yml)
+## Installation
 
-<!-- panvimdoc-ignore-end -->
-
-## ⭐ Features
-
-- 💾 Automatically save and restore sessions, with customizable filters
-- 🎯 [Session picker](#-session-picker), with support for Telescope, Snacks, Fzf-Lua, and `vim.ui.select`
-- 📁 Track directory changes
-- 🌿 Separate sessions per git branch
-- 🪝 Customizable with [Hooks](#-command-hooks)
-- 🗃️ Save custom data along with your session
-
-## 💡 How it works
-
-When you start `nvim`, AutoSession will try to restore a session for the current working directory (`cwd`) if it exists. If it does, it'll reopen all of your buffers and windows. If not, nothing happens. When you quit `nvim`, AutoSession will automatically save a session for `cwd` so you can pick up where you left off.
-
-## 📦 Installation
-
-[Lazy.nvim](https://github.com/folke/lazy.nvim):
+With [lazy.nvim](https://github.com/folke/lazy.nvim), load the plugin before `VimEnter` so it can capture startup arguments.
 
 ```lua
 return {
-  "rmagatti/auto-session",
+  "abhi-k9/auto-session",
   lazy = false,
-
-  ---enables autocomplete for opts
-  ---@module "auto-session"
-  ---@type AutoSession.Config
+  init = function()
+    vim.opt.sessionoptions:append("localoptions")
+  end,
   opts = {
-    suppressed_dirs = { "~/", "~/Projects", "~/Downloads", "/" },
-    -- log_level = 'debug',
+    suppressed_dirs = { "~", "~/Downloads", "/" },
+    atomic_save = true,
   },
 }
 ```
 
-Note: For other plugin managers, make sure setup is called somewhere, e.g.:
+With another plugin manager, install `abhi-k9/auto-session` and call setup once in your startup configuration.
 
 ```lua
-require("auto-session").setup({})
+vim.opt.sessionoptions:append("localoptions")
+require("auto-session").setup({ atomic_save = true })
 ```
 
-## ⚙️ Configuration
+If you customize `'sessionoptions'`, include `buffers` to reopen hidden buffers and `localoptions` for filetypes and highlighting. Check the effective settings with `:checkhealth auto-session`.
 
-Default settings (you don't have to copy these into your config):
+**Switching from upstream** — Replace the plugin source, update the lockfile and keep your existing `root_dir`. Load only one copy of AutoSession. The fork reads existing Neovim session scripts and recognizes older session filenames. Back up your session directory before changing naming or cleanup settings.
+
+## First session
+
+1. Start `nvim` in a project. Open a few files and split a window.
+2. Write your changes and run `:AutoSession save`. Quit and reopen `nvim` in that directory.
+3. Run `:AutoSession save weekly notes` to keep a separate named layout. Use `:AutoSession search` to switch between layouts.
+
+**Write modified files before restoring.** Session scripts record how to reopen files. They do not store unsaved edits. Restoring normally wipes existing buffers, including modified ones. Use `preserve_buffer_on_restore` to keep selected buffers.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `:AutoSession save [name]` | Save under the given name, the active manual name or the current directory. |
+| `:AutoSession restore [name]` | Load a name or the current directory. |
+| `:AutoSession search` | Open the session picker. |
+| `:AutoSession delete [name]` | Delete a name or the current directory's session. |
+| `:AutoSession deletePicker` | Choose a session to delete using `vim.ui.select`. |
+| `:AutoSession disable` | Turn off autosave for this process. |
+| `:AutoSession enable` | Turn autosave back on. Directory and argument filters still apply. |
+| `:AutoSession toggle` | Toggle autosave. |
+| `:AutoSession purgeOrphaned` | Delete directory sessions whose directories no longer exist. |
+
+Names can contain spaces. Use the full name without the `.vim` extension. After saving or restoring a manual name, autosave continues to use it. Deleting the active session clears `v:this_session` and disables autosave to avoid immediately recreating it.
+
+## Startup and exit
+
+- `nvim` tries the working directory. Enable `auto_restore_last_session` to try the most recently saved session if that fails.
+- `nvim .` or `nvim path/to/project` tries that directory. If no session loads and the directory differs from the working directory, autosave is disabled to protect the original workspace.
+- File arguments and multiple arguments skip automatic restore and save by default. Set `args_allow_files_auto_save` to `true` or a predicate to allow autosave. To skip automatic restore with any arguments, set `args_allow_single_directory = false`.
+- Piped input and ordinary headless runs skip automatic saves and restores. Manual commands and Lua calls remain available.
+- On exit, `auto_create = false` restricts autosave to existing sessions. With `auto_delete_empty_sessions = true`, leaving only empty, unnamed buffers can delete the active session.
+
+For manual control, set `auto_restore = false` and `auto_save = false`. Set `enabled = false` to disable automatic management, including startup cleanup. To avoid loading the plugin altogether, use your plugin manager's condition setting.
+
+## Directories and Git
+
+`suppressed_dirs` excludes paths from automatic restore and save. A nonempty `allowed_dirs` limits autosave. Manual commands are still available.
+
+```lua
+require("auto-session").setup({
+  allowed_dirs = { "~/work", "~/work/**", "$HOME/projects/*" },
+  suppressed_dirs = { "~/work/tmp", "~/work/tmp/**" },
+  resolve_symlinks = true,
+})
+```
+
+Filters match the whole normalized path. Use `*` for one component, `?` for one character and `**` for recursive matches. List the root explicitly to include it alongside its descendants. Matching does not enumerate the directory tree. `resolve_symlinks` makes a directory and its symlink share a session name.
+
+- `cwd_change_handling = true` saves before a global `:cd` and schedules a restore in the new directory. Window-local and tab-local changes are ignored. If there are unsaved changes and an incoming session, AutoSession skips the restore and disables autosave. Write your edits before running `:AutoSession restore` and `:AutoSession enable`.
+- `single_session_mode = true` keeps one active layout across directories. Enabling directory change handling disables this mode.
+- `git_use_branch_name = true` adds the current Git branch to directory session names. Enable `git_auto_restore_on_branch_change` as well to watch Git HEAD. If the new branch has no session, save one there. Use directory sessions for branch tracking.
+- `custom_session_tag` can return an additional label, for example the current tmux workspace name.
+
+## Session picker
+
+`:AutoSession search` tries Telescope, fzf-lua, Snacks and then `vim.ui.select`. Choose a backend through `session_lens.picker`. Set `load_on_setup = false` for a non-Telescope backend.
+
+```lua
+require("auto-session").setup({
+  session_lens = {
+    picker = "snacks",
+    load_on_setup = false,
+    picker_opts = { preset = "dropdown", preview = false },
+    mappings = { delete_session = { "i", "<C-d>" } },
+  },
+})
+```
+
+In Telescope, fzf-lua and Snacks, press `<CR>` to open, `<C-s>` to switch to the alternate session, `<C-d>` to delete or `<C-y>` to copy. Copy creates a new layout only. It refuses occupied names and names with existing companion files. The built-in select fallback supports choosing a session to open. Use `:AutoSession deletePicker` to delete with that UI.
+
+`picker_opts` supplies Telescope theme options, the Snacks layout or fzf-lua's `winopts`. Choose `previewer = "summary"` or `"active_buffer"`, or pass a function returning lines and an optional filetype. The Telescope extension also exposes `:Telescope session-lens`.
+
+## Storage
+
+Sessions live under `vim.fn.stdpath("data") .. "/sessions/"` by default. File names use percent encoding. **Keep this directory private and trusted.** Neovim executes session scripts and their extra commands.
+
+For `work.vim`, Neovim automatically sources `workx.vim` if present. AutoSession reserves that path for extra commands and custom data. Avoid pairs of names such as `work` and `workx`. Rename overlapping layouts outside Neovim after backing them up. A native session ending in `x` is valid when it has no conflicting neighbor.
+
+`save_and_restore_shada = true` stores registers, marks and history in `work.vim.shada`. This sets `'shadafile'` to `NONE` to prevent automatic use of the global file.
+
+### Atomic saves
+
+The default `atomic_save = false` uses `:mksession!` directly. It clears the argument list to avoid reopening closed files. An interruption during overwrite can leave an incomplete script.
+
+Set `atomic_save = true` to write and check a temporary script beside the session, then rename it into place. A failure before the rename preserves the old script and companions. An abrupt exit may leave a hidden staging file.
+
+- The live argument lists stay intact. Restoring can reopen files still present in those lists.
+- Replacement follows symlinks, needs a writable directory and requires a same-filesystem rename. It refuses read-only or multiply linked files. Unix permission bits are preserved. Other metadata, including ACLs, can change.
+- With concurrent editors, the last successful rename wins. There is no cross-editor lock.
+- ShaDa and extra commands are separate writes after the script. If a follow-up fails, atomic save returns `false` and skips `post_save_cmds`. The published script remains in place. An error in a `save_extra_cmds` collector leaves the previous commands intact.
+
+### Restore and cleanup
+
+AutoSession checks for empty scripts and incomplete native session markers before closing windows or running restore hooks. This check cannot detect every invalid command. Hand-written scripts remain supported. On a sourcing error, `continue_restore_on_error` controls a best-effort retry. The default error handler disables autosave for most errors to protect the original layout.
+
+- Manual deletion and `purgeOrphaned` remove the main script first. If that fails, the companions and active identity stay intact. After success, cleanup attempts to remove unchanged companion files. Check removable drives and network mounts before purging orphaned directories.
+- `purge_after_minutes` is off by default. A positive value enables background cleanup at startup. For example, `14400` means ten days. Cleanup uses filesystem access times, which may be disabled or delayed. It targets native session files, skips symlinks and removes companions only after deleting the script. The worker does not run delete hooks.
+
+## Lua API
+
+```lua
+local session = require("auto-session")
+
+-- Show a restore action on a dashboard only when a session exists.
+if session.session_exists_for_cwd() then
+  vim.keymap.set("n", "<leader>sr", "<cmd>AutoSession restore<CR>")
+end
+
+vim.keymap.set("n", "<leader>ss", "<cmd>AutoSession search<CR>")
+vim.keymap.set("n", "<leader>sw", function()
+  session.autosave_and_restore("weekly notes", { show_message = false })
+end)
+```
+
+`save_session(name, opts)`, `restore_session(name, opts)` and `delete_session(name)` accept an optional name. Use `restore_session` for a direct restore. `autosave_and_restore` attempts an eligible outgoing autosave when switching away from the directory session and forwards options to the restore. It can still switch if autosave skips or fails. If saving is mandatory, check the result of `save_session` first.
+
+For a statusline, call `require("auto-session.lib").current_session_name(true)` to show the last path component with any branch or tag. Omit `true` for the full name.
+
+## Hooks
+
+Hooks accept lists of Ex commands and Lua functions. Merge the options you need into one setup call.
+
+- `pre_save_cmds` and `pre_restore_cmds` receive the session name. Returning `false` cancels an automatic operation. Explicit saves and restores ignore that veto.
+- `post_save_cmds` and `post_restore_cmds` run after success. A failed operation can skip its post hook. An integration that temporarily hides UI should arrange its own failure cleanup.
+- `pre_delete_cmds` runs before the delete attempt. Its return value does not cancel deletion. `post_delete_cmds` follows successful deletion of the primary script.
+- `no_restore_cmds` runs when automatic restore finds no usable session. Its argument is `true` at startup, `false` on later attempts and absent for piped input.
+- With directory change handling, `pre_cwd_changed_cmds` runs after the outgoing autosave attempt. `post_cwd_changed_cmds` follows the scheduled restore attempt.
+- `save_extra_cmds` functions receive the session name and return an Ex command, a list of commands or `nil`. Neovim runs these commands when it sources the saved layout. Returning no commands or custom data clears stale commands after a successful collection.
+
+### Quickfix example
+
+Save quickfix entries by file name because buffer numbers change across processes. Leave entries without a valid buffer unassociated with a file.
+
+```lua
+require("auto-session").setup({
+  close_unsupported_windows = { preserve_buftypes = { "quickfix" } },
+  save_extra_data = function()
+    local list = vim.fn.getqflist({ items = 1, title = 1 })
+    if #list.items == 0 then
+      return nil
+    end
+    for _, item in ipairs(list.items) do
+      local buf = item.bufnr
+      if buf and buf > 0 and vim.api.nvim_buf_is_valid(buf) then
+        item.filename = vim.api.nvim_buf_get_name(buf)
+      end
+      item.bufnr = nil
+    end
+    return vim.json.encode(list)
+  end,
+  restore_extra_data = function(_, data)
+    vim.fn.setqflist({}, "r", vim.json.decode(data))
+    vim.cmd.copen()
+  end,
+})
+```
+
+`save_extra_data(name)` returns a string or `nil`. `restore_extra_data(name, data)` receives the original string. Use the same pattern for breakpoints or other plugin state. Keep files managed by other plugins in their own directory.
+
+## Troubleshooting
+
+- Run `:checkhealth auto-session`, `:set sessionoptions?` and `:messages`. Set `log_level = "debug"` temporarily to see how AutoSession chose a name or skipped an operation.
+- If startup does nothing, confirm the plugin loads before `VimEnter` and check the launch arguments and directory filters. If a dashboard replaces your layout, add its filetype to `bypass_save_filetypes` or show it from `no_restore_cmds`.
+- If a layout will not load, back up the script and companions before trying a manual restore. To test outside the plugin, use `:source` only with trusted scripts. Resolve errors before running `:AutoSession enable`.
+- To isolate editor integrations, set `close_filetypes_on_save` or supply `close_unsupported_windows` with `preserve_filetypes` and `preserve_buftypes`. For language server conflicts, `lsp_stop_on_restore = true` stops clients before non-startup restores.
+
+## Configuration
+
+These defaults and Lua types come from `lua/auto-session/config.lua`. Pass only your overrides to `setup` or to lazy.nvim's `opts`. The [upstream wiki](https://github.com/rmagatti/auto-session/wiki) has additional integration examples that may differ from this fork.
+
+### Defaults
 
 <!-- config:start -->
 
 ```lua
 local defaults = {
   -- Saving / restoring
-  enabled = true, -- Enables/disables auto creating, saving and restoring
-  auto_save = true, -- Enables/disables auto saving session on exit
+  enabled = true, -- Enable automatic session management
+  auto_save = true, -- Save on exit
   atomic_save = false, -- Write session scripts to a temporary file and rename them into place
-  auto_restore = true, -- Enables/disables auto restoring session on start
-  auto_create = true, -- Enables/disables auto creating new session files. Can be a function that returns true if a new session file should be allowed
-  auto_restore_last_session = false, -- On startup, loads the last saved session if session for cwd does not exist
-  cwd_change_handling = false, -- Automatically save/restore sessions when changing directories
-  single_session_mode = false, -- Enable single session mode to keep all work in one session regardless of cwd changes. When enabled, prevents creation of separate sessions for different directories and maintains one unified session. Does not work with cwd_change_handling
+  auto_restore = true, -- Restore on startup
+  auto_create = true, -- Allow new sessions on autosave, or supply a predicate
+  auto_restore_last_session = false, -- Try the most recently saved session if startup restore fails
+  cwd_change_handling = false, -- Save and restore on global directory changes
+  single_session_mode = false, -- Keep one session across directories. Incompatible with cwd_change_handling
 
   -- Filtering
-  suppressed_dirs = nil, -- Suppress session restore/create in certain directories
-  allowed_dirs = nil, -- Allow session restore/create in certain directories
-  bypass_save_filetypes = nil, -- List of filetypes to bypass auto save when the only buffer open is one of the file types listed, useful to ignore dashboards
-  close_filetypes_on_save = { "checkhealth" }, -- Buffers with matching filetypes will be closed before saving
-  close_unsupported_windows = true, -- Close windows that aren't backed by normal file before autosaving a session. Set preserve_filetypes/preserve_buftypes to keep selected unsupported windows open.
-  preserve_buffer_on_restore = nil, -- Function that returns true if a buffer should be preserved when restoring a session
+  suppressed_dirs = nil, -- Skip auto-save and auto-restore for matching paths
+  allowed_dirs = nil, -- Limit auto-save to matching paths
+  bypass_save_filetypes = nil, -- Skip auto-save when all windows match these filetypes
+  close_filetypes_on_save = { "checkhealth" }, -- Close these filetypes before saving
+  close_unsupported_windows = true, -- Close non-file windows on auto-save, or specify exceptions
+  preserve_buffer_on_restore = nil, -- Return true to keep a buffer during restore
 
   -- Git / Session naming
-  git_use_branch_name = false, -- Include git branch name in session name, can also be a function that takes an optional path and returns the name of the branch
-  git_auto_restore_on_branch_change = false, -- Should we auto-restore the session when the git branch changes. Requires git_use_branch_name
-  custom_session_tag = nil, -- Function that can return a string to be used as part of the session name
-  resolve_symlinks = false, -- Resolve symlinks in cwd and single-directory launch arguments before saving/restoring sessions
+  git_use_branch_name = false, -- Include the Git branch, or supply a branch lookup function
+  git_auto_restore_on_branch_change = false, -- Watch Git HEAD. Requires git_use_branch_name
+  custom_session_tag = nil, -- Return an extra tag for a directory session
+  resolve_symlinks = false, -- Resolve directory names and single-directory launch arguments
 
   -- Deleting
-  auto_delete_empty_sessions = true, -- Enables/disables deleting the session if there are only unnamed/empty buffers when auto-saving
-  purge_after_minutes = nil, -- Sessions older than purge_after_minutes will be deleted asynchronously on startup, e.g. set to 14400 to delete sessions that haven't been accessed for more than 10 days, defaults to off (no purging), requires >= nvim 0.10
+  auto_delete_empty_sessions = true, -- Delete the session on auto-save if only blank buffers remain
+  purge_after_minutes = nil, -- Remove inactive native sessions at startup
 
   -- Saving extra data
-  save_extra_data = nil, -- Function that returns extra data that should be saved with the session. Will be passed to restore_extra_data on restore
-  restore_extra_data = nil, -- Function called when there's extra data saved for a session
+  save_extra_data = nil, -- Return a string to store with the session
+  restore_extra_data = nil, -- Receive the session name and stored string
 
   -- Argument handling
-  args_allow_single_directory = true, -- Follow normal session restore/save logic if launched with a single directory as the only argument. Set to false to skip auto-restore when any argument is passed to Neovim
-  args_allow_files_auto_save = false, -- Allow saving a session even when launched with a file argument (or multiple files/dirs). It does not re-enable auto-restore and can be true or a function that returns true when saving is allowed. See documentation for more detail
+  args_allow_single_directory = true, -- Allow startup restore for a single directory argument
+  args_allow_files_auto_save = false, -- Allow auto-save with file or mixed arguments, or supply a predicate
 
   -- Misc
-  log_level = "error", -- Sets the log level of the plugin (debug, info, warn, error).
-  root_dir = vim.fn.stdpath("data") .. "/sessions/", -- Root dir where sessions will be stored
-  show_auto_restore_notif = false, -- Whether to show a notification when auto-restoring
-  restore_error_handler = nil, -- Function called when there's an error restoring. By default, it ignores fold and help errors otherwise it displays the error and returns false to disable auto_save. Default handler is accessible as require('auto-session').default_restore_error_handler
-  continue_restore_on_error = true, -- Keep loading the session even if there's an error
-  lsp_stop_on_restore = false, -- Should language servers be stopped when restoring a session. Can also be a function that will be called if set. Not called on autorestore from startup
-  save_and_restore_shada = false, -- boolean Should ShaDa (command line/search history, registers, marks, global variables, etc) be saved and restored. Requires nvim >= 0.11
-  lazy_support = true, -- Automatically detect if Lazy.nvim is being used and wait until Lazy is done to make sure session is restored correctly. Does nothing if Lazy isn't being used
-  legacy_cmds = true, -- Define legacy commands: Session*, Autosession (lowercase s), currently true. Set to false to prevent defining them
+  log_level = "error", -- Use debug, info, warn, error or the corresponding vim.log.levels value
+  root_dir = vim.fn.stdpath("data") .. "/sessions/", -- Directory containing trusted session scripts
+  show_auto_restore_notif = false, -- Notify after an automatic restore
+  restore_error_handler = nil, -- Return false to disable auto-save after a restore error
+  continue_restore_on_error = true, -- Retry sourcing with silent! after an error
+  lsp_stop_on_restore = false, -- Stop LSP clients or run a callback before non-startup restores
+  save_and_restore_shada = false, -- Use per-session registers, marks and history
+  lazy_support = true, -- Wait for the lazy.nvim window to close on startup
+  legacy_cmds = true, -- Register deprecated Session* and Autosession commands
 
   ---@type SessionLens
   session_lens = {
-    picker = nil, -- "telescope"|"snacks"|"fzf"|"select"|nil Pickers are detected automatically but you can also set one manually. Falls back to vim.ui.select
-    load_on_setup = true, -- Only used for telescope, registers the telescope extension at startup so you can use :Telescope session-lens
-    picker_opts = nil, -- Table passed to Telescope / Snacks / Fzf-Lua to configure the picker. See below for more information
-    previewer = "summary", -- 'summary'|'active_buffer'|function - How to display session preview. 'summary' shows a summary of the session, 'active_buffer' shows the contents of the active buffer in the session, or a custom function
-    shorten_paths = true, -- Replace the home directory with ~ in the picker display names
+    picker = nil, -- Detect telescope, fzf, snacks or select
+    load_on_setup = true, -- Register :Telescope session-lens during setup
+    picker_opts = nil, -- Telescope options, Snacks layout or fzf-lua winopts
+    previewer = "summary", -- Use summary, active_buffer or a preview function
+    shorten_paths = true, -- Display the home directory as ~
 
     ---@type SessionLensMappings
     mappings = {
@@ -121,8 +274,8 @@ local defaults = {
 
     ---@type SessionControl
     session_control = {
-      control_dir = vim.fn.stdpath("data") .. "/auto_session/", -- Auto session control dir, for control files, like alternating between two sessions with session-lens
-      control_filename = "session_control.json", -- File name of the session control file
+      control_dir = vim.fn.stdpath("data") .. "/auto_session/", -- Store the current and alternate session paths here
+      control_filename = "session_control.json", -- Picker history filename
     },
   },
 }
@@ -130,7 +283,7 @@ local defaults = {
 
 <!-- config:end -->
 
-<details><summary>Types</summary>
+### Types
 
 <!-- types:start -->
 
@@ -148,17 +301,17 @@ local defaults = {
 ---@field single_session_mode? boolean
 ---
 ---Filtering
----@field suppressed_dirs? table
----@field allowed_dirs? table
----@field bypass_save_filetypes? table
----@field close_filetypes_on_save? table
+---@field suppressed_dirs? string[]
+---@field allowed_dirs? string[]
+---@field bypass_save_filetypes? string[]
+---@field close_filetypes_on_save? string[]
 ---@field close_unsupported_windows? boolean|AutoSession.CloseUnsupportedWindowsOpts
 ---@field preserve_buffer_on_restore? fun(bufnr:number): preserve_buffer:boolean
 ---
 ---Git / Session naming
 ---@field git_use_branch_name? boolean|fun(path:string?): branch_name:string|nil
 ---@field git_auto_restore_on_branch_change? boolean
----@field custom_session_tag? fun(session_name:string): tag:string
+---@field custom_session_tag? fun(session_name:string): tag:string|nil
 ---@field resolve_symlinks? boolean
 ---
 ---Deleting
@@ -171,22 +324,34 @@ local defaults = {
 ---
 ---Argument handling
 ---@field args_allow_single_directory? boolean
----@field args_allow_files_auto_save? boolean|fun(): disable_auto_save:boolean
+---@field args_allow_files_auto_save? boolean|fun(): allow_auto_save:boolean
 ---
 ---Misc
----@field log_level? string|integer
+---@field log_level? "debug"|"info"|"warn"|"error"|integer
 ---@field root_dir? string
 ---@field show_auto_restore_notif? boolean
----@field restore_error_handler? fun(error_msg:string): disable_auto_save:boolean
+---@field restore_error_handler? fun(error_msg:string): keep_auto_save:boolean
 ---@field continue_restore_on_error? boolean
 ---@field lsp_stop_on_restore? boolean|fun()
----@field save_and_restore_shada? boolean Should ShaDa (command line/search history, registers, marks, global variables, etc) be saved and restored. Requires nvim >= 0.11
+---@field save_and_restore_shada? boolean
 ---@field lazy_support? boolean
 ---@field legacy_cmds? boolean
 ---
 ---@field session_lens? SessionLens
 ---
----Session Lens Config
+---Hooks
+---@field pre_save_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic save
+---@field post_save_cmds? (string|fun(session_name:string))[] Called after a successful save
+---@field pre_restore_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic restore
+---@field post_restore_cmds? (string|fun(session_name:string))[] Called after a successful restore
+---@field pre_delete_cmds? (string|fun(session_name:string))[] Called before the delete attempt
+---@field post_delete_cmds? (string|fun(session_name:string))[] Called after the primary script is removed
+---@field no_restore_cmds? (string|fun(is_startup:boolean?))[] Called if automatic restore did not load a session
+---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
+---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
+---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---Picker options
 ---@class SessionLens
 ---@field picker? "telescope"|"snacks"|"fzf"|"select"
 ---@field load_on_setup? boolean
@@ -204,497 +369,20 @@ local defaults = {
 ---@class SessionControl
 ---@field control_dir? string
 ---@field control_filename? string
----
----Hooks
----@field pre_save_cmds? (string|fun(session_name:string): boolean)[] executes before a session is saved, return false to stop auto-saving
----@field post_save_cmds? (string|fun(session_name:string))[] executes after a session is saved
----@field pre_restore_cmds? (string|fun(session_name:string): boolean)[] executes before a session is restored, return false to stop auto-restoring
----@field post_restore_cmds? (string|fun(session_name:string))[] executes after a session is restored
----@field pre_delete_cmds? (string|fun(session_name:string))[] executes before a session is deleted
----@field post_delete_cmds? (string|fun(session_name:string))[] executes after a session is deleted
----@field no_restore_cmds? (string|fun(is_startup:boolean))[] executes when no session is restored when auto-restoring, happens on startup or possibly on cwd/git branch changes
----@field pre_cwd_changed_cmds? (string|fun())[] executes before cwd is changed if cwd_change_handling is true
----@field post_cwd_changed_cmds? (string|fun())[] executes after cwd is changed if cwd_change_handling is true
----@field save_extra_cmds? (string|fun(session_name:string): string|table|nil)[] executes to get extra data to save with the session
 ```
 
 <!-- types:end -->
 
-</details>
+## Development
 
-#### Recommended sessionoptions config
-
-For the best experience, set `sessionoptions` to:
-
-**Lua**
-
-```lua
-vim.o.sessionoptions = "blank,buffers,curdir,folds,help,tabpages,winsize,winpos,terminal,localoptions"
-```
-
-**VimL**
-
-```viml
-set sessionoptions+=winpos,terminal,folds
-```
-
-## 📢 Commands
-
-```viml
-:AutoSession save " saves a session based on the `cwd` in `root_dir`
-:AutoSession save my_session " saves a session called `my_session` in `root_dir`
-
-:AutoSession restore " restores a session based on the `cwd` from `root_dir`
-:AutoSession restore my_session " restores `my_session` from `root_dir`
-
-:AutoSession delete " deletes a session based on the `cwd` from `root_dir`
-:AutoSession delete my_session " deletes `my_session` from `root_dir`
-
-:AutoSession disable " disables autosave
-:AutoSession enable " enables autosave (still does all checks in the config)
-:AutoSession toggle" toggles autosave
-
-:AutoSession purgeOrphaned " removes all orphaned sessions with no working directory left.
-
-:AutoSession search " opens a session picker, see Config.session_lens.picker
-:AutoSession deletePicker " opens a vim.ui.select picker to choose a session to delete.
-```
-
-## 📖 Details
-
-Starting `nvim`
-
-- When starting `nvim` with no arguments, AutoSession will try to restore the session for `cwd` if one exists.
-- When starting `nvim .` (or another directory), AutoSession will try to restore the session for that directory. See [argument handling](https://github.com/rmagatti/auto-session/wiki/Argument-Handling) for more details.
-- When starting `nvim some_file.txt` (or multiple files), by default, AutoSession won't do anything. See [argument handling](https://github.com/rmagatti/auto-session/wiki/Argument-Handling) for more details.
-- Set `args_allow_single_directory = false` if you want startup restore to be skipped whenever any command-line argument is passed. `args_allow_files_auto_save` still only controls whether autosave is allowed for file or mixed arguments.
-- Even after starting `nvim` with a file argument, a session for `cwd` can still be manually restored by running `:AutoSession restore`.
-- When piping to `nvim`, e.g: `cat myfile | nvim`, AutoSession disables itself.
-
-:warning: Please note that if there are errors in your config, restoring the session might fail, if that happens, auto session will then disable auto saving for the current session.
-
-Exiting `nvim`
-
-- When you exit, AutoSession will try to automatically save a session for `cwd`
-- If autosaving is enabled (`auto_save = true`) and
-- If there are non-empty buffers and
-- If `cwd` isn't in `suppressed_dirs` or, if set, it is in `allowed_dirs` and
-- If the session doesn't exist and `auto_create = true`
-- Then it will save a session for `cwd`
-
-Session naming:
-
-- By default, sessions are named for `cwd`
-- You can manually name a session with `:AutoSession save my_session`. Manually named sessions can't be auto-restored but once restored they will be used for autosaving.
-- The current git branch can optionally be included in the session name.
-- You can also set a custom function that returns a string to include in the session name so you have different sessions for `cwd` per tmux session, window, etc.
-
-### Atomic saves
-
-Set `atomic_save = true` to write a temporary script beside the session and rename it into place. If writing or renaming fails, the previous session and its companions stay intact. This requires a writable session directory. The last successful rename wins when two editors save the same name.
-
-This option keeps live argument lists intact. Neovim saves them with the layout, so restoring can bring back files that are still in an argument list. Replacement follows symlinks, requires a same-filesystem rename and refuses read-only or multiply linked files. It preserves existing Unix permission bits. Other metadata such as ACLs can change.
-
-ShaDa and extra commands are written separately after the script. If either write fails, `save_session()` reports the error and returns `false` without running `post_save_cmds`. The new script stays in place. An abrupt exit may leave a hidden staging file.
-
-## 🔭 Session Picker
-
-You can use [Telescope](https://github.com/nvim-telescope/telescope.nvim), [snacks.nvim](https://github.com/folke/snacks.nvim), [Fzf-Lua](https://github.com/ibhagwan/fzf-lua) to see, load, and delete your sessions. The configuration options are in the `session_lens` section:
-
-```lua
-return {
-  "rmagatti/auto-session",
-  lazy = false,
-  keys = {
-    -- Will use Telescope if installed or a vim.ui.select picker otherwise
-    { "<leader>wr", "<cmd>AutoSession search<CR>", desc = "Session search" },
-    { "<leader>ws", "<cmd>AutoSession save<CR>", desc = "Save session" },
-    { "<leader>wa", "<cmd>AutoSession toggle<CR>", desc = "Toggle autosave" },
-  },
-
-  ---enables autocomplete for opts
-  ---@module "auto-session"
-  ---@type AutoSession.Config
-  opts = {
-    -- The following are already the default values, no need to provide them if these are already the settings you want.
-    session_lens = {
-      picker = nil, -- "telescope"|"snacks"|"fzf"|"select"|nil Pickers are detected automatically but you can also manually choose one. Falls back to vim.ui.select
-      mappings = {
-        -- Mode can be a string or a table, e.g. {"i", "n"} for both insert and normal mode
-        delete_session = { "i", "<C-d>" },
-        alternate_session = { "i", "<C-s>" },
-        copy_session = { "i", "<C-y>" },
-      },
-
-      picker_opts = {
-        -- For Telescope, you can set theme options here, see:
-        -- https://github.com/nvim-telescope/telescope.nvim/blob/master/doc/telescope.txt#L112
-        -- https://github.com/nvim-telescope/telescope.nvim/blob/master/lua/telescope/themes.lua
-        --
-        -- border = true,
-        -- layout_config = {
-        --   width = 0.8, -- Can set width and height as percent of window
-        --   height = 0.5,
-        -- },
-
-        -- For Snacks, you can set layout options here, see:
-        -- https://github.com/folke/snacks.nvim/blob/main/docs/picker.md#%EF%B8%8F-layouts
-        --
-        -- preset = "dropdown",
-        -- preview = false,
-        -- layout = {
-        --   width = 0.4,
-        --   height = 0.4,
-        -- },
-
-        -- For Fzf-Lua, picker_opts just turns into winopts, see:
-        -- https://github.com/ibhagwan/fzf-lua#customization
-        --
-        --  height = 0.8,
-        --  width = 0.50,
-      },
-
-      -- Telescope only: If load_on_setup is false, make sure you use `:AutoSession search` to open the picker as it will initialize everything first
-      load_on_setup = true,
-    },
-  },
-}
-```
-
-Use `:AutoSession search` to launch the session picker. It will automatically look for Telescope, Snacks, and Fzf-Lua and use the first one it finds. If you have multiple pickers installed, you can set `session-lens.picker` to manually pick your picker. If no pickers are installed, it'll fall back to `vim.ui.select`
-
-If you're using Telescope and want to launch the picker via `:Telescope session-lens`, set `session-lens.load_on_setup = true` or make sure you've called `:AutoSession search` first.
-
-The following default keymaps are available when the session-lens picker is open:
-
-- `<CR>` loads the currently highlighted session.
-- `<C-s>` swaps to the previously opened session. This can give you a nice flow if you're constantly switching between two projects.
-- `<C-d>` will delete the currently highlighted session. This makes it easy to keep the session list clean.
-- `<C-y>` will let you make a copy of the highlighted session.
-
-When using Telescope, Snacks, or Fzf-Lua, you can customize the picker using `picker_opts`. Refer to the links above for the specific picker configuration options.
-
-<img alt ="picker" src="https://github.com/user-attachments/assets/440fc85d-c56c-4c2b-81f5-1bdeac35e8af" width="800">
-
-## 📁 Directories
-
-There are two config options, `allowed_dirs` and `suppressed_dirs`, that control which directories AutoSession will auto-save a session for. If `allowed_dirs` is set, sessions will only be auto-saved in matching directories. If `suppressed_dirs` is set, then a session won't be auto-saved for a matching directory. If both are set, a session will only be auto-saved if it matches an allowed dir and does not match a suppressed dir.
-
-Both options are a table of directories, with support for glob patterns:
-
-```lua
-opts = {
-  allowed_dirs = { "/some/dir/", "/projects/*", "~/work/**" },
-  suppressed_dirs = { "/projects/secret" },
-}
-```
-
-### Glob Pattern Syntax
-
-- `*` - Matches any characters in a **single directory level** (does not match `/`)
-  - Example: `/projects/*` matches `/projects/foo` but NOT `/projects/foo/bar`
-- `**` - Matches any characters **including directory separators** (matches across multiple levels)
-  - Example: `/projects/**` matches `/projects/foo`, `/projects/foo/bar`, `/projects/foo/bar/baz`, etc.
-- `?` - Matches exactly one character (excluding `/`)
-  - Example: `/project?` matches `/project1` or `/projecta` but not `/project12`
-- `~` - Expands to your home directory
-  - Example: `~/.config/*` matches any direct child of your `.config` directory
-
-### Examples
-
-With the options above:
-- ✅ Sessions auto-save in `/some/dir` (exact match)
-- ✅ Sessions auto-save in `/projects/myproject` (matches `/projects/*`)
-- ❌ Sessions do NOT auto-save in `/projects/myproject/submodule` (too deep for `/projects/*`)
-- ✅ Sessions auto-save in `~/work/client/project/src` (matches `~/work/**`)
-- ❌ Sessions do NOT auto-save in `/projects/secret` (suppressed)
-
-If you want even more fine-grained control, you can instead set `auto_create` to a function to [conditionally create a session](https://github.com/rmagatti/auto-session/wiki/Auto%E2%80%90creation-customization).
-
-## 🚶 Directory changes
-
-AutoSession can track `cwd` changes!
-
-It's disabled by default, but when enabled it works as follows:
-
-- DirChangedPre (before the cwd actually changes):
-  - Save the current session
-  - Clear all buffers `%bw!`. This guarantees buffers don't bleed to the
-    next session.
-  - Clear jumps. Also done so there is no bleeding between sessions.
-  - Run the `pre_cwd_changed` hook
-- DirChanged (after the cwd has changed):
-  - Restore session using new cwd
-  - Run the `post_cwd_changed` hook
-
-Now when you changes the cwd with `:cd some/new/dir` AutoSession handles it gracefully, saving the current session so there aren't losses and loading the session for the upcoming cwd if it exists.
-
-Hooks are available for custom actions _before_ and _after_ the `cwd` is changed. Here's the config for tracking cwd and a hook example:
-
-```lua
-opts = {
-  cwd_change_handling = true,
-
-  pre_cwd_changed_cmds = {
-    "tabdo NERDTreeClose", -- Close NERDTree before saving session
-  },
-
-  post_cwd_changed_cmds = {
-    function()
-      require("lualine").refresh() -- example refreshing the lualine status line _after_ the cwd changes
-    end,
-  },
-}
-```
-
-## 🌿 Git
-
-To include the current git branch in the session name, set `git_use_branch_name = true,` in your config
-
-AutoSession can also optionally auto-restore sessions when switching branches. Set `git_auto_restore_on_branch_change = true,` to enable that. Note, if you have modified files open when the branch is switched, AutoSession will ask if you want to close those files and restore the session or cancel restoring the session. If you cancel restoring the session, auto-saving will be disabled.
-
-```lua
-opts = {
-  git_use_branch_name = true,
-  git_auto_restore_on_branch_change = true,
-}
-```
-
-## 🖥️ Dashboards
-
-If you use a dashboard, you probably don't want to try and save a session when just the dashboard is open. To avoid that, add your dashboard filetype to the bypass list as follows:
-
-```lua
-opts = {
-  bypass_save_filetypes = { "alpha", "dashboard", "snacks_dashboard" }, -- or whatever dashboard you use
-}
-```
-
-## ➖ Statusline
-
-You can show the current session name in the statusline by using the function `current_session_name()`. With no arguments, it will return the full session name. For automatically created sessions that will be the path where the session was saved. If you only want the last directory in the path, you can call `current_session_name(true)`.
-
-Here's an example using [Lualine](https://github.com/nvim-lualine/lualine.nvim):
-
-```lua
-require("lualine").setup({
-  options = {
-    theme = "tokyonight",
-  },
-  sections = {
-    lualine_x = {
-      function()
-        return require("auto-session.lib").current_session_name(true)
-      end,
-    },
-  },
-})
-```
-
-<img width="800" height="676" alt="Screenshot 2025-08-21 at 12 10 10" src="https://github.com/user-attachments/assets/49b0357e-9002-4d18-8dbb-3eed4422c5f9" />
-
-## 🪝 Command Hooks
-
-#### Command hooks are a list of commands or functions that get executed at different stages of the session management lifecycle.
-
-Command hooks exist in the format: {hook_name}
-
-- `{pre_save}`: executes _before_ a session is saved, return false to stop auto-save
-- `{post_save}`: executes _after_ a session is saved
-- `{pre_restore}`: executes _before_ a session is restored, return false to stop auto-restore
-- `{post_restore}`: executes _after_ a session is restored
-- `{pre_delete}`: executes _before_ a session is deleted
-- `{post_delete}`: executes _after_ a session is deleted
-- `{no_restore}`: executes when no session is auto-restored, happens _after_ `VimEnter` (and possibly on cwd/git branch change, if enabled)
-- `{pre_cwd_changed}`: executes _before_ a directory is changed (if `cwd_change_handling` is enabled)
-- `{post_cwd_changed}`: executes _after_ a directory is changed (if `cwd_change_handling` is enabled)
-- `{save_extra}`: executes _after_ a session is saved, saves returned string or table to `*x.vim`, reference `:help mks`
-
-Note that returning `false` from `{pre_save}`/`{pre_restore}` only prevents an **automatic** save/restore on exit/startup. It does not cancel an explicitly invoked command like `:AutoSession save` or `:AutoSession restore`.
-
-Before reaching for these hooks to skip saving or restoring, check whether one of AutoSession's built-in options already handles the case declaratively: `bypass_save_filetypes` (e.g. skip saving dashboard-only sessions), `suppressed_dirs`/`allowed_dirs` (directory filtering), `auto_delete_empty_sessions` (empty sessions) and `close_filetypes_on_save` (buffers that shouldn't end up in the session). The cancellation hooks are best reserved for dynamic or project-specific conditions that can't be expressed through those options.
-
-Each hook is a table of vim commands or lua functions (or a mix of both). Here are some examples of what you can do:
-
-```lua
-opts = {
-  -- {hook_name}_cmds = {"{hook_command1}", "{hook_command2}"}
-
-  pre_save_cmds = {
-    "tabdo NERDTreeClose", -- Close NERDTree before saving session
-    function(session_name)
-      if some_test() then -- don't auto-save if some_test() is true
-        return false
-      end
-    end,
-  },
-
-  pre_restore_cmds = {
-    function(session_name)
-      if some_test() then -- don't auto-restore if some_test() is true
-        return false
-      end
-    end,
-  },
-
-  post_restore_cmds = {
-    "someOtherVimCommand",
-    function()
-      -- Restore nvim-tree after a session is restored
-      local nvim_tree_api = require("nvim-tree.api")
-      nvim_tree_api.tree.open()
-      nvim_tree_api.tree.change_root(vim.fn.getcwd())
-      nvim_tree_api.tree.reload()
-    end,
-  },
-
-  -- Save quickfix list and open it when restoring the session
-  close_unsupported_windows = {
-    preserve_buftypes = { "quickfix" },
-  },
-  save_extra_cmds = {
-    function()
-      local qflist = vim.fn.getqflist()
-      -- return nil to clear any old qflist
-      if #qflist == 0 then
-        return nil
-      end
-      local qfinfo = vim.fn.getqflist({ title = 1 })
-
-      for _, entry in ipairs(qflist) do
-        -- use filename instead of bufnr so it can be reloaded. Entries with no
-        -- buffer (e.g. non-error lines from build output) have bufnr 0, which
-        -- would otherwise resolve to the current buffer, so leave them fileless
-        local bufnr = entry.bufnr
-        if type(bufnr) == "number" and bufnr > 0 and vim.api.nvim_buf_is_valid(bufnr) then
-          local filename = vim.api.nvim_buf_get_name(bufnr)
-          if filename ~= "" then
-            entry.filename = filename
-          end
-        end
-        entry.bufnr = nil
-      end
-
-      local setqflist = "call setqflist(" .. vim.fn.string(qflist) .. ")"
-      local setqfinfo = 'call setqflist([], "a", ' .. vim.fn.string(qfinfo) .. ")"
-      return { setqflist, setqfinfo, "copen" }
-    end,
-  },
-}
-```
-
-## 🗃️ Saving custom data
-
-You can use the config functions `save_extra_data` and `restore_extra_data` to save arbitrary data as part of your session.
-
-As an example, here's how you could save DAP breakpoints with your session:
-
-```lua
----@module "auto-session"
----@type AutoSession.Config
-local opts = {
-
-  save_extra_data = function(_)
-    local ok, breakpoints = pcall(require, "dap.breakpoints")
-    if not ok or not breakpoints then
-      return
-    end
-
-    local bps = {}
-    local breakpoints_by_buf = breakpoints.get()
-    for buf, buf_bps in pairs(breakpoints_by_buf) do
-      bps[vim.api.nvim_buf_get_name(buf)] = buf_bps
-    end
-    if vim.tbl_isempty(bps) then
-      return
-    end
-    local extra_data = {
-      breakpoints = bps,
-    }
-    return vim.fn.json_encode(extra_data)
-  end,
-
-  restore_extra_data = function(_, extra_data)
-    local json = vim.fn.json_decode(extra_data)
-
-    if json.breakpoints then
-      local ok, breakpoints = pcall(require, "dap.breakpoints")
-
-      if not ok or not breakpoints then
-        return
-      end
-      vim.notify("restoring breakpoints")
-      for buf_name, buf_bps in pairs(json.breakpoints) do
-        for _, bp in pairs(buf_bps) do
-          local line = bp.line
-          local opts = {
-            condition = bp.condition,
-            log_message = bp.logMessage,
-            hit_condition = bp.hitCondition,
-          }
-
-          local bufnr = vim.fn.bufnr(buf_name, true)
-          if vim.fn.bufloaded(bufnr) == 0 then
-            vim.api.nvim_buf_call(bufnr, vim.cmd.edit)
-          end
-
-          breakpoints.set(opts, bufnr, line)
-        end
-      end
-    end
-  end,
-}
-```
-
-## 📚 Wiki
-
-See [the wiki](https://github.com/rmagatti/auto-session/wiki/) for more advanced ways to use AutoSession. And feel free to share new and interesting ways you're using AutoSession!
-
-## 🚫 Disabling the plugin
-
-You might run into issues with Firenvim or another plugin and want to disable AutoSession altogether based on some condition.
-For example, this will disable AutoSession when started under Firenvim:
-
-```lua
-return {
-  "rmagatti/auto-session",
-  lazy = false,
-  cond = not vim.g.started_by_firenvim and not vim.g.vscode,
-}
-```
-
-Or in VimScript:
-
-```viml
-if exists('g:started_by_firenvim')
-  let g:auto_session_enabled = v:false
-endif
-```
-
-You can also disable the plugin by setting the `auto_session_enabled` option to false at startup:
+Use Neovim 0.12 or later, Git, curl, Make and StyLua. The first test run installs test plugins under `.test`. Use a disposable checkout and isolated XDG directories.
 
 ```sh
-nvim --cmd "let g:auto_session_enabled = v:false"
+make test
+make tests/delete_failure_spec.lua
+make mini-tests
+stylua --check lua scripts tests
+nvim --clean --headless -l scripts/update_readme.lua
 ```
 
-## 🚧 Troubleshooting
-
-First run `:checkhealth auto-session` to see if it detects any problems.
-
-If that doesn't help, you can:
-
-- refer to the [wiki page](https://github.com/rmagatti/auto-session/wiki/Troubleshooting).
-- check the [Discussions](https://github.com/rmagatti/auto-session/discussions)
-- or file an [Issue](https://github.com/rmagatti/auto-session/issues)
-
-## Compatibility
-
-Neovim >= 0.10
-
-For support < 0.10, use tag pre-nvim-0.10
-
-Tested with:
-
-```
-v0.10.3 - nightly
-```
+`make test` runs both the Plenary suite and the mini.test picker tests. Add a failing regression for each behavior change. Update option descriptions in `config.lua`, regenerate the README sections and rebuild `doc/auto-session.txt` with panvimdoc using the settings in `.github/workflows/docgen.yml`.
