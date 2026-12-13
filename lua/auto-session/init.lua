@@ -384,6 +384,7 @@ end
 ---@param hook_name string
 ---@param arg? any Optional argument for a lua hook function
 ---@return table|nil Results of the commands
+---@return boolean failed
 function AutoSession.run_cmds(hook_name, arg)
   local cmds = Config[hook_name .. "_cmds"] --[[@as HookCmd[] ]]
   return Lib.run_hook_cmds(cmds, hook_name, arg)
@@ -417,7 +418,11 @@ end
 ---@param check_current? fun()
 ---@return boolean True if extra commands were written or no stale file remains
 local function save_extra_cmds(session_path, session_name, check_current)
-  local data = AutoSession.run_cmds("save_extra")
+  local data, failed = AutoSession.run_cmds("save_extra", session_name)
+  if failed then
+    -- A failed collector must not replace good commands with partial output.
+    return false
+  end
   local extra_file = extra_path(session_path)
 
   -- data is a table of strings or tables, one for each hook function
@@ -428,14 +433,9 @@ local function save_extra_cmds(session_path, session_name, check_current)
   if Config.save_extra_data then
     local extra_data = Config.save_extra_data(session_name)
     if extra_data then
-      local delim = ""
-      -- find an escape sequence that's not used by extra_data
-      while
-        string.find(extra_data, "[" .. delim .. "[", 1, true) or string.find(extra_data, "]" .. delim .. "]", 1, true)
-      do
-        delim = delim .. "="
-      end
-      local escaped_extra_data = "[" .. delim .. "[" .. extra_data .. "]" .. delim .. "]"
+      -- %q quotes arbitrary data as Lua. Replace its backslash + literal
+      -- newline escape so the entire command stays on one Vimscript line.
+      local escaped_extra_data = string.format("%q", extra_data):gsub("\\\n", "\\n")
       table.insert(data_to_write, "lua require('auto-session').restore_extra_data(" .. escaped_extra_data .. ")")
     end
   end

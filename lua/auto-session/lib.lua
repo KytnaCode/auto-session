@@ -600,12 +600,14 @@ end
 ---@param cmds HookCmd[] List of commands to run
 ---@param hook_name string Name of the hook being run
 ---@param arg? any Optional argument for a lua hook function
----@return table|nil Results of the cmds
+---@return table|nil Results of successful commands
+---@return boolean failed Whether any hook threw an error
 function Lib.run_hook_cmds(cmds, hook_name, arg)
   if Lib.is_empty_table(cmds) then
-    return nil
+    return nil, false
   end
 
+  local failed = false
   local results = {}
   for _, cmd in ipairs(cmds) do
     Lib.logger.debug(string.format("Running %s command: %s", hook_name, cmd))
@@ -619,12 +621,13 @@ function Lib.run_hook_cmds(cmds, hook_name, arg)
     end
 
     if not success then
+      failed = true
       Lib.logger.error(string.format("Error running %s. error: %s", cmd, result))
     else
       table.insert(results, result)
     end
   end
-  return results
+  return results, failed
 end
 
 ---Split any strings on newlines and add each one to the output table
