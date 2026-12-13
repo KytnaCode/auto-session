@@ -269,11 +269,8 @@ end
 ---@param file_or_dir string
 ---@return string
 function Lib.expand(file_or_dir)
-  local saved_wildignore = vim.api.nvim_get_option_value("wildignore", {})
-  vim.api.nvim_set_option_value("wildignore", "", {})
-  local ret = vim.fn.expand(file_or_dir, nil, nil)
-  vim.api.nvim_set_option_value("wildignore", saved_wildignore, {})
-  return ret
+  -- The nosuf argument bypasses 'wildignore' without changing editor options.
+  return vim.fn.expand(file_or_dir, true)
 end
 
 function Lib.has_open_buffers()
@@ -508,170 +505,72 @@ function Lib.complete_session_for_dir(session_dir, arg_lead)
   return names
 end
 
----Converts a glob pattern to a Lua pattern for matching
----Supports * (match any chars except path sep), ? (match single char except path sep), and ** (match any chars including path sep)
----@param glob_pattern string The glob pattern to convert
----@return string lua_pattern The Lua pattern
-function Lib.glob_to_pattern(glob_pattern)
-  local pattern = glob_pattern
-  
-  -- Save glob characters before normalization
-  pattern = string.gsub(pattern, "%*%*", "\001")
-  pattern = string.gsub(pattern, "%*", "\002")
-  pattern = string.gsub(pattern, "%?", "\003")
-  
-  -- Expand ~ and environment variables
-  -- vim.fn.expand() tries to do glob expansion which we don't want, so we need a different approach
-  -- First, check if pattern starts with ~
-  if vim.startswith(pattern, "~") then
-    local home = vim.fn.expand("~")
-    pattern = home .. string.sub(pattern, 2)
-  end
-  
-  -- Expand environment variables (e.g., $HOME, $USER)
-  pattern = vim.fn.expand(pattern)
-  
-  -- Normalize the path (handles .., ., and converts Windows backslashes to forward slashes)
-  pattern = vim.fs.normalize(pattern)
-  
-  -- Restore glob characters
-  pattern = string.gsub(pattern, "\001", "**")
-  pattern = string.gsub(pattern, "\002", "*")
-  pattern = string.gsub(pattern, "\003", "?")
-  
-  -- Remove trailing slashes for consistency
-  pattern = string.gsub(pattern, "/+$", "")
-  
-  -- Convert globs to placeholders before escaping
-  pattern = string.gsub(pattern, "%*%*", "\001")
-  pattern = string.gsub(pattern, "%*", "\002")
-  pattern = string.gsub(pattern, "%?", "\003")
-  
-  -- Now escape Lua pattern special characters
-  -- Characters that need escaping in Lua patterns: ( ) . % + - * ? [ ] ^ $
-  pattern = string.gsub(pattern, "([%(%)%.%%+%-%*%?%[%]%^%$])", "%%%1")
-  
-  -- Now convert placeholders to actual patterns
-  -- Convert ** (placeholder \001) to match anything including path separator
-  pattern = string.gsub(pattern, "\001", ".*")
-  
-  -- Convert * (placeholder \002) to match any characters except path separator
-  -- Always use forward slash since vim.fs.normalize converts backslashes
-  pattern = string.gsub(pattern, "\002", "[^/]*")
-  
-  -- Convert ? (placeholder \003) to match single character except path separator
-  pattern = string.gsub(pattern, "\003", "[^/]")
-  
-  -- Anchor the pattern to match the full path
+---Convert simple wildcards to an anchored Lua pattern. Keep punctuation
+---literal when the input is not a valid Neovim glob.
+---@return string
+function Lib.glob_to_pattern(glob)
+  local pattern = vim.pesc(vim.fs.normalize(glob))
+  pattern = pattern:gsub("%%%*%%%*", ".*"):gsub("%%%*", "[^/]*"):gsub("%%%?", "[^/]")
   return "^" .. pattern .. "$"
 end
 
----Checks if a path matches a glob pattern
----@param path string The path to check
----@param glob_pattern string The glob pattern to match against
----@return boolean matches True if the path matches the pattern
-function Lib.path_matches_glob(path, glob_pattern)
-  local normalized_path = path
-  
-  -- Expand ~ if path starts with it
-  if vim.startswith(normalized_path, "~") then
-    local home = vim.fn.expand("~")
-    normalized_path = home .. string.sub(normalized_path, 2)
+-- Match the path itself. Expanding ** through expand() walks every descendant
+-- and makes results depend on which other directories happen to exist.
+local compiled = setmetatable({}, { __mode = "v" })
+local function matches(path, glob)
+  local pattern = compiled[glob]
+  if not pattern then
+    local ok, result = pcall(vim.glob.to_lpeg, glob)
+    if not ok then
+      return path:match(Lib.glob_to_pattern(glob)) ~= nil
+    end
+    pattern = result
+    compiled[glob] = pattern
   end
-  
-  -- Expand environment variables
-  normalized_path = vim.fn.expand(normalized_path)
-  
-  -- Normalize the path (handles .., ., and converts Windows backslashes to forward slashes)
-  normalized_path = vim.fs.normalize(normalized_path)
-  
-  -- Remove trailing slashes
-  normalized_path = string.gsub(normalized_path, "/+$", "")
-  
-  -- Convert glob to Lua pattern and test
-  local lua_pattern = Lib.glob_to_pattern(glob_pattern)
-  
-  Lib.logger.debug("path_matches_glob", {
-    path = path,
-    normalized_path = normalized_path,
-    glob_pattern = glob_pattern,
-    lua_pattern = lua_pattern,
-    matches = string.match(normalized_path, lua_pattern) ~= nil,
-  })
-  
-  return string.match(normalized_path, lua_pattern) ~= nil
+  return pattern:match(path) ~= nil
 end
 
----Iterates over dirs, looking to see if any of them match dirToFind
----dirs may contain globs as they will be expanded and checked
----@param dirs table
----@param dirToFind string
-function Lib.find_matching_directory(dirToFind, dirs)
-  -- Normalize the directory to find (remove trailing slashes, resolve symlinks)
-  local normalized_dirToFind = vim.fn.simplify(dirToFind)
-  normalized_dirToFind = string.gsub(normalized_dirToFind, "/+$", "")
-  
-  Lib.logger.debug("find_matching_directory start", { dirToFind = dirToFind, normalized = normalized_dirToFind })
+---@param path string
+---@param glob string
+---@return boolean
+function Lib.path_matches_glob(path, glob)
+  return matches(vim.fs.normalize(path), vim.fs.normalize(glob))
+end
 
-  for _, dir in pairs(dirs) do
-    local original_dir = dir
-    
-    -- First, expand the pattern (handles ~, $VAR, and glob expansion if paths exist)
-    local expanded_dir = Lib.expand(dir)
-    
-    Lib.logger.debug("find_matching_directory checking", {
-      original = original_dir,
-      expanded = expanded_dir,
-      has_newlines = string.find(expanded_dir, "\n") ~= nil,
-      has_glob_chars = string.find(original_dir, "[*?]") ~= nil,
-    })
+---Match a directory against configured paths, including symlinked roots.
+---@param path string
+---@param dirs string[]
+---@return boolean
+function Lib.find_matching_directory(path, dirs)
+  if #dirs == 0 then
+    return false
+  end
+  local target = vim.fs.normalize(path, { expand_env = false })
+  for _, dir in ipairs(dirs) do
+    local glob = vim.fs.normalize(dir)
+    local wildcard = glob:find("[*?%[{]")
+    if target == glob or (wildcard and matches(target, glob)) then
+      return true
+    end
 
-    -- Case 1: Glob expanded to multiple paths (contains newlines)
-    -- This means vim.fn.expand() found actual matching paths on disk
-    if string.find(expanded_dir, "\n") then
-      Lib.logger.debug("find_matching_directory: Case 1 - Multiple expanded paths")
-      for path in string.gmatch(expanded_dir, "[^\r\n]+") do
-        local simplified_path = vim.fn.simplify(path)
-        local path_without_trailing_slashes = string.gsub(simplified_path, "/+$", "")
-        
-        -- Also check resolved symlink
-        local resolved_path = vim.fn.resolve(simplified_path)
-        resolved_path = string.gsub(resolved_path, "/+$", "")
-
-        if normalized_dirToFind == path_without_trailing_slashes or normalized_dirToFind == resolved_path then
-          Lib.logger.debug("find_matching_directory: Found exact match in expanded paths!")
-          return true
+    -- Resolve only the fixed prefix, never the wildcard or its children.
+    local prefix = glob
+    if wildcard then
+      prefix = glob:sub(1, wildcard - 1):match("^(.*)/")
+    end
+    if prefix and prefix ~= "" then
+      local real = uv.fs_realpath(prefix)
+      if real then
+        real = vim.fs.normalize(real, { expand_env = false })
+        if real ~= prefix then
+          local resolved = real .. glob:sub(#prefix + 1)
+          if target == resolved or (wildcard and matches(target, resolved)) then
+            return true
+          end
         end
-      end
-    
-    -- Case 2: Pattern contains glob characters but didn't expand to multiple paths
-    -- This means either no paths matched, or it's a single path
-    -- Use pattern matching as fallback
-    elseif string.find(original_dir, "[*?]") then
-      Lib.logger.debug("find_matching_directory: Case 2 - Glob pattern, checking with pattern matching")
-      if Lib.path_matches_glob(normalized_dirToFind, original_dir) then
-        Lib.logger.debug("find_matching_directory: Found match via pattern matching!")
-        return true
-      end
-    
-    -- Case 3: Exact path (no glob characters)
-    else
-      Lib.logger.debug("find_matching_directory: Case 3 - Exact path")
-      local simplified_path = vim.fn.simplify(expanded_dir)
-      local path_without_trailing_slashes = string.gsub(simplified_path, "/+$", "")
-      
-      -- Also check resolved symlink
-      local resolved_path = vim.fn.resolve(simplified_path)
-      resolved_path = string.gsub(resolved_path, "/+$", "")
-
-      if normalized_dirToFind == path_without_trailing_slashes or normalized_dirToFind == resolved_path then
-        Lib.logger.debug("find_matching_directory: Found exact path match!")
-        return true
       end
     end
   end
-
-  Lib.logger.debug("find_matching_directory: No match found")
   return false
 end
 
@@ -975,8 +874,12 @@ function Lib.purge_old_sessions(session_dir, minutes)
 
   local function unchanged(path, before)
     local now = regular(path)
-    return now and now.ino == before.ino and now.dev == before.dev and now.size == before.size
-      and now.mtime.sec == before.mtime.sec and now.mtime.nsec == before.mtime.nsec
+    return now
+      and now.ino == before.ino
+      and now.dev == before.dev
+      and now.size == before.size
+      and now.mtime.sec == before.mtime.sec
+      and now.mtime.nsec == before.mtime.nsec
   end
 
   while true do
