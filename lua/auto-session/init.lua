@@ -14,6 +14,15 @@ local AutoSession = {}
 -- over the workspace, so restore_session_file then drops these startup filters.
 local launch_argv = nil
 local saving = false
+local checking_policy = false
+
+-- A nonempty v:this_session alone cannot authorize automatic removal.
+-- Remember the generation we actually published or opened, never a fresh
+-- stat taken at exit when a different editor may already own the path.
+local owned
+local function remember(path, version)
+  owned = version and { path = path, version = version } or nil
+end
 
 -- Capture the previous server while it is still our parent. A delayed
 -- startup (for example, a plugin manager window) can outlive that process.
@@ -28,6 +37,7 @@ function AutoSession.setup(config)
   end
 
   Config.setup(config)
+  owned = nil
   Lib.logger.debug("Config at start of setup", tostring(Config))
   Config.check(Lib.logger)
 
@@ -316,10 +326,40 @@ function AutoSession.session_exists_for_cwd()
   return vim.fn.filereadable(AutoSession.get_root_dir() .. session_file) ~= 0
 end
 
+-- Only automatic cleanup supplies an expected generation. Explicit deletes
+-- take their own snapshot of the file the user selected.
+local function delete_session_file(session_path, session_name, expected)
+  local path = vim.fn.fnamemodify(session_path, ":p")
+  session_name = session_name or Lib.get_session_display_name(vim.fn.fnamemodify(path, ":t"))
+  local ok, deleted = pcall(Storage.delete, path, function()
+    AutoSession.run_cmds("pre_delete", session_name)
+  end, expected)
+  if not ok or not deleted then
+    Lib.logger.error("Failed to delete session: " .. (ok and session_name or tostring(deleted)))
+    return false
+  end
+
+  -- Only successful removal changes editor state. Match full paths so
+  -- deleting the same basename in another session root is harmless.
+  if Storage.is_active(path) then
+    owned = nil
+    vim.v.this_session = ""
+    AutoSession.manually_named_session = false
+    if Config.auto_save then
+      Config.auto_save = false
+      vim.notify("Auto saving disabled because the current session was deleted: " .. session_name)
+    end
+  end
+
+  AutoSession.run_cmds("post_delete", session_name)
+  vim.notify("Session deleted: " .. session_name)
+  return true
+end
+
 ---Apply filters, creation policy and empty-session cleanup before saving.
 ---@return boolean saved False also covers skipped saves and empty-session deletion.
 function AutoSession.auto_save_session()
-  if saving or not auto_save_conditions_met() then
+  if saving or checking_policy or AutoSession.restore_in_progress or not auto_save_conditions_met() then
     Lib.logger.debug("Auto save conditions not met")
     return false
   end
@@ -327,7 +367,7 @@ function AutoSession.auto_save_session()
   -- If there's a manually named session, use that on exit instead of one named for cwd
   local current_session = nil
 
-  if AutoSession.manually_named_session then
+  if AutoSession.manually_named_session and vim.v.this_session ~= "" then
     current_session = Lib.escaped_session_path_to_session_name(vim.v.this_session)
     Lib.logger.debug("Using existing session name: " .. current_session)
   end
@@ -340,10 +380,27 @@ function AutoSession.auto_save_session()
     end
   end
 
-  if Config.auto_delete_empty_sessions and Lib.only_blank_buffers_left() then
-    -- don't auto-delete the session unless we actually loaded a session
-    if vim.v.this_session ~= "" then
-      AutoSession.delete_session(current_session)
+  -- Preparation hooks may close windows. Keep them out of the deletion
+  -- path, while allowing a pure policy to veto either automatic action.
+  local empty = (Config.should_autosave or Config.auto_delete_empty_sessions) and Lib.only_blank_buffers_left()
+  if Config.should_autosave then
+    checking_policy = true
+    local ok, allowed = pcall(Config.should_autosave, current_session, empty)
+    checking_policy = false
+    if not ok then
+      Lib.logger.error("should_autosave failed: " .. tostring(allowed))
+    end
+    if not ok or allowed ~= true then
+      return false
+    end
+  end
+
+  if Config.auto_delete_empty_sessions and empty then
+    if owned then
+      local path = vim.fn.fnamemodify(AutoSession.get_root_dir() .. get_session_file_name(current_session), ":p")
+      if path == owned.path and Storage.is_active(path) and Storage.same_version(owned.version, uv.fs_lstat(path)) then
+        delete_session_file(path, nil, owned.version)
+      end
     end
     return false
   end
@@ -736,7 +793,11 @@ local function save(ctx, opts)
   end
 
   -- The main script can succeed even if a companion fails afterwards.
+  local version
   local function companions(publication)
+    -- Atomic publication captured the version inside its lock. For direct
+    -- writes, snapshot before running any user collectors.
+    version = publication and publication.version or uv.fs_stat(path)
     if Config.save_and_restore_shada then
       local function write(file)
         vim.cmd("wshada! " .. Lib.escape_string_for_vim(file))
@@ -772,6 +833,7 @@ local function save(ctx, opts)
     assert(companions(), "Cannot update extra commands for " .. path)
   end
 
+  remember(path, version)
   AutoSession.run_cmds("post_save", name)
   if opts.show_message ~= false then
     vim.notify("Saved session: " .. Lib.get_session_display_name(filename))
@@ -949,6 +1011,8 @@ end
 ---@param opts? RestoreOpts|nil restore options
 ---@return boolean Was a session restored
 function AutoSession.restore_session_file(session_path, opts)
+  session_path = vim.fn.fnamemodify(session_path, ":p")
+  local version = uv.fs_stat(session_path)
   -- Validate before hooks, LSP shutdown or clearing windows. An empty file
   -- can be sourced successfully and still destroy the user's layout.
   if not Lib.is_complete_session(session_path) then
@@ -1063,6 +1127,7 @@ function AutoSession.restore_session_file(session_path, opts)
     require("auto-session.git").start_watcher(get_current_dir_session_name(), ".git/HEAD")
   end
 
+  remember(session_path, version)
   AutoSession.run_cmds("post_restore", session_name)
 
   write_to_session_control_json(session_path)
@@ -1110,30 +1175,7 @@ end
 ---@param session_name? string Display name for hooks and messages
 ---@return boolean # Whether the primary script was deleted
 function AutoSession.delete_session_file(session_path, session_name)
-  local path = vim.fn.fnamemodify(session_path, ":p")
-  session_name = session_name or Lib.get_session_display_name(vim.fn.fnamemodify(path, ":t"))
-  local ok, deleted = pcall(Storage.delete, path, function()
-    AutoSession.run_cmds("pre_delete", session_name)
-  end)
-  if not ok or not deleted then
-    Lib.logger.error("Failed to delete session: " .. (ok and session_name or tostring(deleted)))
-    return false
-  end
-
-  -- Only successful removal changes editor state. Match full paths so
-  -- deleting the same basename in another session root is harmless.
-  if Storage.is_active(path) then
-    vim.v.this_session = ""
-    AutoSession.manually_named_session = false
-    if Config.auto_save then
-      Config.auto_save = false
-      vim.notify("Auto saving disabled because the current session was deleted: " .. session_name)
-    end
-  end
-
-  AutoSession.run_cmds("post_delete", session_name)
-  vim.notify("Session deleted: " .. session_name)
-  return true
+  return delete_session_file(session_path, session_name)
 end
 
 ---Disables autosave. Enables autosave if enable is true

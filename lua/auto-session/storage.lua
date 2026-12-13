@@ -123,14 +123,20 @@ local function remove_files(path, version, files, unlink)
   return true
 end
 
-function M.delete(path, before_delete)
+function M.delete(path, before_delete, expected)
   local version = M.entry(path)
+  if expected and not M.same_version(expected, version) then
+    return false
+  end
   if not version or M.is_command_file(path) then
     return false
   end
   local files = snapshot(path)
   before_delete()
   return M.locked(path, function()
+    if expected and not M.is_active(path) then
+      return false
+    end
     return remove_files(path, version, files, function(file)
       return vim.fn.delete(file) == 0
     end)

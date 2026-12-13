@@ -14,6 +14,7 @@ local M = {}
 ---Saving / restoring
 ---@field enabled? boolean
 ---@field auto_save? boolean
+---@field should_autosave? fun(name:string|nil, empty:boolean): boolean Return true to allow an automatic save or empty cleanup
 ---@field atomic_save? boolean|AutoSession.AtomicOptions
 ---@field auto_restore? boolean
 ---@field restart_wait_ms? integer
@@ -127,6 +128,7 @@ local defaults = {
   -- Saving / restoring
   enabled = true, -- Enable automatic session management
   auto_save = true, -- Save on exit
+  should_autosave = nil, -- Optional policy before empty-session deletion and save preparation
   atomic_save = false, -- Enable atomic replacement with true or an options table
   auto_restore = true, -- Restore on startup
   restart_wait_ms = 0, -- Opt in to waiting for the previous editor on :restart!
@@ -150,7 +152,7 @@ local defaults = {
   resolve_symlinks = false, -- Resolve directory names and single-directory launch arguments
 
   -- Deleting
-  auto_delete_empty_sessions = true, -- Delete the session on auto-save if only blank buffers remain
+  auto_delete_empty_sessions = true, -- Delete only the unchanged active layout when all listed buffers are blank
   purge_after_minutes = nil, -- Remove inactive native sessions at startup
 
   -- Saving extra data
@@ -336,6 +338,9 @@ function M.setup(config)
 
   -- capture any old config names
   check_old_config_names(M.options_without_defaults)
+
+  local policy = M.options_without_defaults.should_autosave
+  assert(policy == nil or type(policy) == "function", "should_autosave must be a function")
 
   local wait = M.options_without_defaults.restart_wait_ms
   if wait ~= nil then
