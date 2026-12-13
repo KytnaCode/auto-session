@@ -142,6 +142,44 @@ local function make_tests(picker, autosession_config, other_config)
     end
   end
 
+  if picker == "telescope" then
+    T["session lens"]["can retry a failed deletion without reopening the picker"] = function()
+      child.cmd("edit " .. TL.test_file)
+      child.cmd("AutoSession save retryme")
+      local path = TL.makeSessionPath("retryme")
+      child.lua([[
+        local path = vim.v.this_session
+        -- Don't interrupt the picker with the expected error.
+        require("auto-session.lib").logger.error = function() end
+        local delete = vim.fn.delete
+        vim.fn.delete = function(file, ...)
+          if file == path then
+            vim.fn.delete = delete
+            vim.g.failed_delete = true
+            return -1
+          end
+          return delete(file, ...)
+        end
+      ]])
+
+      local function selected()
+        return child.lua([[return (require("telescope.actions.state").get_selected_entry() or {}).value == "retryme"]])
+      end
+      child.cmd("AutoSession search")
+      child.type_keys("retryme")
+      expect.equality(true, sleep_wait(2000, selected))
+      child.type_keys("<c-d>")
+      expect.equality(true, child.g.failed_delete)
+      expect.equality(1, vim.fn.filereadable(path))
+
+      child.type_keys("<c-d>")
+      sleep_wait(2000, function()
+        return vim.fn.filereadable(path) == 0
+      end)
+      expect.equality(0, vim.fn.filereadable(path))
+    end
+  end
+
   return T
 end
 
