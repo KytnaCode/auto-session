@@ -100,7 +100,7 @@ describe("Atomic session saves", function()
     hooks = {}
     local writefile = vim.fn.writefile
     vim.fn.writefile = function(lines, file, ...)
-      if file:match("mysessionx%.vim$") then
+      if lines[1] == "let g:restored = 42" then
         return -1
       end
       return writefile(lines, file, ...)

@@ -40,6 +40,7 @@ local M = {}
 ---@field purge_after_minutes? number
 ---
 ---Saving extra data
+---@field companion_files? AutoSession.Companion[]
 ---@field save_extra_data? fun(session_name:string): extra_data:string|nil
 ---@field restore_extra_data? fun(session_name:string, extra_data:string)
 ---
@@ -73,6 +74,10 @@ local M = {}
 ---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
 ---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
 ---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---@class AutoSession.Companion
+---@field suffix string Literal extension appended to the full session filename
+---@field clear_on_save? boolean|fun(name:string): boolean Clear old metadata on atomic publication
 ---
 ---@class AutoSession.AtomicOptions
 ---@field nested_events? boolean Emit write events inside autocmds (default false)
@@ -140,6 +145,7 @@ local defaults = {
   purge_after_minutes = nil, -- Remove inactive native sessions at startup
 
   -- Saving extra data
+  companion_files = nil, -- Optional metadata suffixes to clean up with a session
   save_extra_data = nil, -- Return a string to store with the session
   restore_extra_data = nil, -- Receive the session name and stored string
 
@@ -321,6 +327,22 @@ function M.setup(config)
 
   -- capture any old config names
   check_old_config_names(M.options_without_defaults)
+
+  local companions = M.options_without_defaults.companion_files or {}
+  assert(vim.islist(companions), "companion_files must be a list")
+  local seen = { [".shada"] = true }
+  for _, item in ipairs(companions) do
+    local suffix = type(item) == "table" and item.suffix
+    assert(
+      type(suffix) == "string" and suffix:match("^%.[%w_-][%w_.-]*$") and not suffix:match("%.$"),
+      "Expected a literal companion suffix such as .notes.json"
+    )
+    local key = suffix:lower()
+    assert(not seen[key] and not vim.endswith(key, ".vim"), "Reserved or duplicate companion suffix: " .. suffix)
+    seen[key] = true
+    local clear = item.clear_on_save
+    assert(clear == nil or type(clear) == "boolean" or type(clear) == "function", "Invalid clear_on_save")
+  end
 
   M.options = vim.tbl_deep_extend("force", defaults, M.options_without_defaults)
 end

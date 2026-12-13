@@ -1,0 +1,162 @@
+-- Filesystem rules shared by saves, picker copies, deletion and expiry.
+-- This module knows the native x.vim convention but treats extra metadata
+-- as opaque files. Its callers own hooks, messages and editor state.
+local uv = vim.uv
+local Config = require("auto-session.config")
+local Lib = require("auto-session.lib")
+local M = {}
+
+-- ENOENT is the only lookup failure that means a name is free.
+function M.entry(path)
+  local stat, err, code = uv.fs_lstat(path)
+  if not stat then
+    assert(code == "ENOENT", err)
+  end
+  return stat
+end
+
+function M.same_version(a, b)
+  if not a or not b then
+    return a == b
+  end
+  return a.dev == b.dev
+    and a.ino == b.ino
+    and a.size == b.size
+    and a.mtime.sec == b.mtime.sec
+    and a.mtime.nsec == b.mtime.nsec
+    and a.ctime.sec == b.ctime.sec
+    and a.ctime.nsec == b.ctime.nsec
+end
+
+-- Neovim automatically sources <stem>x.vim after <stem>.vim. A second
+-- layout in that slot would overwrite the first layout during restore.
+function M.extra_path(path)
+  return (path:gsub("%.vim$", "x.vim"))
+end
+
+function M.is_command_file(path)
+  return Lib.has_extra_suffix(path) and uv.fs_lstat(path) ~= nil and not Lib.is_native_session(path)
+end
+
+function M.conflicting_layout(path)
+  local extra = M.extra_path(path)
+  local entry, _, code = uv.fs_lstat(extra)
+  if entry and (entry.type ~= "file" or Lib.is_native_session(extra) ~= false) or not entry and code ~= "ENOENT" then
+    return true
+  end
+  if Lib.has_extra_suffix(path) then
+    return M.is_command_file(path) or Lib.is_session_file(path:gsub("[xX]%.vim$", ".vim"))
+  end
+  return false
+end
+
+-- Adjacent x.vim names share a lock. Stage outside it, then recheck and
+-- mutate under it. Never guess whether a lock belongs to a dead process.
+local held = {}
+function M.locked(path, fn, try_once)
+  local stem = vim.fs.basename(path):lower():gsub("x*%.vim$", "")
+  local lock = vim.fs.joinpath(vim.fs.dirname(path), ".save-" .. vim.fn.sha256(stem):sub(1, 16) .. ".lock")
+  local attempts = try_once and 1 or 100
+  for i = 1, attempts do
+    local acquired, err, code = uv.fs_mkdir(lock, 448)
+    if acquired then
+      held[lock] = true
+      local ok, result = pcall(fn)
+      held[lock] = nil
+      local released, failure = uv.fs_rmdir(lock)
+      if not released then
+        Lib.logger.warn("Failed to release session lock: " .. failure)
+      end
+      if not ok then
+        error(result, 0)
+      end
+      return result
+    end
+    if code ~= "EEXIST" or held[lock] or i == attempts then
+      error("Cannot acquire session lock: " .. err)
+    end
+    uv.sleep(5)
+  end
+end
+
+---Snapshot before calling delete hooks. Only the exact files present
+---at that time may be removed. A neighboring native layout is never ours.
+local function snapshot(path)
+  local files = {}
+  local function add(file)
+    local info = M.entry(file)
+    if info and info.type == "file" then
+      files[file] = info
+    end
+  end
+  add(path .. ".shada")
+  for _, item in ipairs(Config.companion_files or {}) do
+    add(path .. item.suffix)
+  end
+  local extra = M.extra_path(path)
+  if Lib.is_native_session(extra) == false then
+    add(extra)
+  end
+  return files
+end
+
+local function remove_files(path, version, files, unlink)
+  if not M.same_version(version, M.entry(path)) or not unlink(path) then
+    return false
+  end
+  -- Once the primary is gone, cleanup is best effort. A failed companion
+  -- unlink must never suppress the state reset or the post-delete hook.
+  for file, expected in pairs(files) do
+    local ok, err = pcall(function()
+      if not M.entry(path) and M.same_version(expected, M.entry(file)) then
+        assert(unlink(file), "Could not delete session companion: " .. file)
+      end
+    end)
+    if not ok then
+      Lib.logger.warn(tostring(err))
+    end
+  end
+  return true
+end
+
+function M.delete(path, before_delete)
+  local version = M.entry(path)
+  if not version or M.is_command_file(path) then
+    return false
+  end
+  local files = snapshot(path)
+  before_delete()
+  return M.locked(path, function()
+    return remove_files(path, version, files, function(file)
+      return vim.fn.delete(file) == 0
+    end)
+  end)
+end
+
+-- A scan is only a hint. Check age again before reading the header (which
+-- can update atime). Skip busy sessions instead of delaying startup.
+function M.expire(path, cutoff)
+  return M.locked(path, function()
+    local stat = M.entry(path)
+    if stat and stat.type == "file" and stat.atime.sec < cutoff and Lib.is_native_session(path) then
+      return remove_files(path, stat, snapshot(path), uv.fs_unlink)
+    end
+    return false
+  end, true)
+end
+
+function M.copy(source, dest)
+  return M.locked(dest, function()
+    assert(
+      not M.conflicting_layout(dest) and not M.entry(M.extra_path(dest)) and not M.entry(dest .. ".shada"),
+      "Session name conflicts with an existing session or companion: " .. dest
+    )
+    for _, item in ipairs(Config.companion_files or {}) do
+      assert(not M.entry(dest .. item.suffix), "Existing session metadata: " .. dest .. item.suffix)
+    end
+    assert(uv.fs_copyfile(source, dest, { excl = true }))
+    return true
+  end)
+end
+
+return M

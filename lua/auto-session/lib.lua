@@ -413,6 +413,10 @@ function Lib.is_complete_session(path, require_native)
   return complete and (not require_native or native == true)
 end
 
+function Lib.has_extra_suffix(path)
+  return vim.endswith(path, "x.vim") or (vim.o.fileignorecase and vim.endswith(path, "X.vim"))
+end
+
 -- Discovery, completion and latest-session lookup share this filter. Only
 -- ambiguous x.vim names require opening the file to check the native header.
 -- Full restore validation is separate so listing stays inexpensive.
@@ -424,7 +428,7 @@ local function session_stat(path)
   if not stat or stat.type ~= "file" then
     return nil
   end
-  if vim.endswith(path, "x.vim") and not Lib.is_native_session(path) then
+  if Lib.has_extra_suffix(path) and not Lib.is_native_session(path) then
     return nil
   end
   return stat
@@ -845,73 +849,38 @@ function Lib.combine_session_name_with_git_and_tag(session_name, git_branch_name
   return combined_session_name
 end
 
----Run in a libuv worker. Only native scripts determine expiry. Never follow
----symlinks or remove a companion before its primary has been removed.
----@param session_dir string Session directory with a trailing separator
----@param minutes number
----@return string JSON array of removed session filenames
-function Lib.purge_old_sessions(session_dir, minutes)
-  if minutes <= 0 then
-    return "[]"
-  end
-  -- Workers have a separate Lua state and cannot capture module upvalues.
+---Workers cannot access the editor's modules, config or locks. Scan here
+---and leave destructive operations to the shared storage code.
+function Lib.scan_expired(session_dir, minutes)
   local fs = vim.uv
-  local scan = fs.fs_scandir(session_dir)
+  local scan = minutes > 0 and fs.fs_scandir(session_dir)
   if not scan then
     return "[]"
   end
   local cutoff = os.time() - minutes * 60
-  local removed = {}
-
-  local function regular(path)
-    local stat = fs.fs_lstat(path)
-    if stat and stat.type == "file" then
-      return stat
-    end
-  end
-
-  -- Keep this header test consistent with inspect_script above. The worker
-  -- cannot call Lib.is_native_session in the editor's Lua state.
-  local function native(path)
-    local fd = fs.fs_open(path, "r", 0)
-    if not fd then
-      return nil
-    end
-    local header = fs.fs_read(fd, 128, 0)
-    fs.fs_close(fd)
-    return header and header:match("^%s*let%s+SessionLoad%s*=%s*1%f[%D]") ~= nil
-  end
-
-  local function unchanged(path, before)
-    local now = regular(path)
-    return now
-      and now.ino == before.ino
-      and now.dev == before.dev
-      and now.size == before.size
-      and now.mtime.sec == before.mtime.sec
-      and now.mtime.nsec == before.mtime.nsec
-  end
-
+  local candidates = {}
   while true do
     local name = fs.fs_scandir_next(scan)
     if not name then
       break
     end
-    local path = session_dir .. name
-    local stat = name:match("%.vim$") and regular(path)
-    if stat and stat.atime.sec < cutoff and native(path) then
-      local extra = path:gsub("%.vim$", "x.vim")
-      local shada = path .. ".shada"
-      local commands, history = regular(extra), regular(shada)
-      if unchanged(path, stat) and fs.fs_unlink(path) then
-        table.insert(removed, name)
-        if commands and native(extra) == false and unchanged(extra, commands) and not fs.fs_lstat(path) then
-          fs.fs_unlink(extra)
-        end
-        if history and unchanged(shada, history) and not fs.fs_lstat(path) then
-          fs.fs_unlink(shada)
-        end
-      end
+    local stat = name:match("%.vim$") and fs.fs_lstat(session_dir .. name)
+    if stat and stat.type == "file" and stat.atime.sec < cutoff then
+      table.insert(candidates, name)
+    end
+  end
+  return #candidates == 0 and "[]" or vim.json.encode(candidates)
+end
+
+---Revalidate each candidate. A failed unlink must not abort the scan.
+function Lib.purge_old_sessions(session_dir, minutes, candidates)
+  local storage = require("auto-session.storage")
+  local cutoff = os.time() - minutes * 60
+  local removed = {}
+  for _, name in ipairs(candidates or vim.json.decode(Lib.scan_expired(session_dir, minutes))) do
+    local ok, deleted = pcall(storage.expire, session_dir .. name, cutoff)
+    if ok and deleted then
+      table.insert(removed, name)
     end
   end
   return #removed == 0 and "[]" or vim.json.encode(removed)

@@ -1,6 +1,7 @@
 local Lib = require("auto-session.lib")
 local Config = require("auto-session.config")
 
+local Storage = require("auto-session.storage")
 local uv = vim.uv
 
 -- Commands, autocmds and pickers converge here. The auto_* functions
@@ -380,28 +381,6 @@ function AutoSession.run_cmds(hook_name, arg, fail_fast)
   return Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
 end
 
--- Neovim automatically sources <stem>x.vim after <stem>.vim. A second
--- layout in that slot would overwrite the first layout during restore.
-local function extra_path(path)
-  return (path:gsub("%.vim$", "x.vim"))
-end
-
-local function is_command_file(path)
-  return vim.endswith(path, "x.vim") and uv.fs_lstat(path) ~= nil and not Lib.is_native_session(path)
-end
-
-local function conflicting_layout(path)
-  local extra = extra_path(path)
-  if is_command_file(path) or Lib.is_native_session(extra) then
-    return true
-  end
-  if vim.endswith(path, "x.vim") then
-    local owner = path:gsub("x%.vim$", ".vim")
-    return Lib.is_session_file(owner)
-  end
-  return false
-end
-
 ---Copy a layout for a picker without inheriting or overwriting companions.
 ---@private
 ---@param source string
@@ -412,14 +391,7 @@ function AutoSession.copy_session_file(source, name)
     return false
   end
   local dest = AutoSession.get_root_dir() .. get_session_file_name(name)
-  if conflicting_layout(dest) or uv.fs_lstat(extra_path(dest)) or uv.fs_lstat(dest .. ".shada") then
-    Lib.logger.error("Session name conflicts with an existing session or companion: " .. name)
-    return false
-  end
-
-  -- Check for an existing destination as part of the copy, even if another
-  -- editor created it while the prompt was open.
-  local ok, err = uv.fs_copyfile(source, dest, { excl = true })
+  local ok, err = pcall(Storage.copy, source, dest)
   if not ok then
     Lib.logger.error("Cannot copy session: " .. tostring(err))
     return false
@@ -431,11 +403,11 @@ end
 ---A successful empty result removes stale commands from a previous save.
 ---@param session_path string Path to the primary script
 ---@param session_name string Logical name passed to collectors
----@param check_current? fun() Recheck atomic write ownership after callbacks
+---@param publication? table Atomic writer state for guarded replacement
 ---@return boolean
-local function save_extra_cmds(session_path, session_name, check_current)
+local function save_extra_cmds(session_path, session_name, publication)
   local data = AutoSession.run_cmds("save_extra", session_name, true)
-  local extra_file = extra_path(session_path)
+  local extra_file = Storage.extra_path(session_path)
 
   -- A collector may return one multiline string or a list of commands.
   local data_to_write = Lib.flatten_table_and_split_strings(data)
@@ -450,8 +422,12 @@ local function save_extra_cmds(session_path, session_name, check_current)
     end
   end
 
-  if check_current then
-    check_current()
+  if publication then
+    local function write(file)
+      assert(vim.fn.writefile(data_to_write, file) == 0, "Cannot write " .. file)
+    end
+    require("auto-session.atomic").companion(publication, extra_file, #data_to_write > 0 and write or nil)
+    return true
   end
   -- A hook may have created a neighboring layout since the preflight.
   local stat = uv.fs_lstat(extra_file)
@@ -571,9 +547,11 @@ function AutoSession.start()
   local did_auto_restore = AutoSession.auto_restore_session_at_vim_enter()
 
   if Config.purge_after_minutes then
-    local work = vim.uv.new_work(Lib.purge_old_sessions, function(purged_sessions_json)
+    local dir, minutes = AutoSession.get_root_dir(), Config.purge_after_minutes
+    local work = vim.uv.new_work(Lib.scan_expired, function(candidates)
       vim.schedule(function()
-        local purged_sessions = vim.json.decode(purged_sessions_json --[[@as string]])
+        local expired = vim.json.decode(candidates --[[@as string]])
+        local purged_sessions = vim.json.decode(Lib.purge_old_sessions(dir, minutes, expired))
         if not vim.tbl_isempty(purged_sessions) then
           Lib.logger.info(
             "Deleted old sessions:\n"
@@ -582,7 +560,7 @@ function AutoSession.start()
         end
       end)
     end)
-    work:queue(AutoSession.get_root_dir(), Config.purge_after_minutes)
+    work:queue(dir, minutes)
   end
 
   return did_auto_restore
@@ -680,18 +658,25 @@ local function save(ctx, opts)
   local filename = get_session_file_name(name)
   local path = vim.fn.fnamemodify(dir .. filename, ":p")
   ctx.path = path
-  assert(not conflicting_layout(path), "Session name conflicts with an extra-command file: " .. path)
+  assert(not Storage.conflicting_layout(path), "Session name conflicts with an extra-command file: " .. path)
   local manual = Config.single_session_mode or filename ~= get_session_file_name(nil)
   if not prepare_save(name, ctx.is_autosave) then
     return false
   end
 
   -- The main script can succeed even if a companion fails afterwards.
-  local function companions(check_current)
+  local function companions(publication)
     if Config.save_and_restore_shada then
-      vim.cmd("wshada! " .. Lib.escape_string_for_vim(path) .. ".shada")
+      local function write(file)
+        vim.cmd("wshada! " .. Lib.escape_string_for_vim(file))
+      end
+      if publication then
+        require("auto-session.atomic").companion(publication, path .. ".shada", write)
+      else
+        write(path .. ".shada")
+      end
     end
-    return save_extra_cmds(path, name, check_current)
+    return save_extra_cmds(path, name, publication)
   end
 
   if manual or AutoSession.manually_named_session then
@@ -699,7 +684,14 @@ local function save(ctx, opts)
   end
   if Config.atomic_save then
     local options = type(Config.atomic_save) == "table" and Config.atomic_save or {}
-    local ok, published, err = require("auto-session.atomic").save(path, options, companions)
+    local clear = {}
+    for _, item in ipairs(Config.companion_files or {}) do
+      local policy = item.clear_on_save
+      if policy == true or (type(policy) == "function" and policy(name)) then
+        table.insert(clear, item.suffix)
+      end
+    end
+    local ok, published, err = require("auto-session.atomic").save(path, options, clear, companions)
     ctx.published = published
     if not ok then
       error(err, 0)
@@ -717,6 +709,14 @@ local function save(ctx, opts)
     vim.notify("Saved session: " .. Lib.get_session_display_name(filename))
   end
   return true
+end
+
+---Run a short synchronous update inside an atomic SessionWritePost.
+---Never wait for input or start another session operation in this callback.
+---@param callback fun(path:string)
+---@return boolean? ran True if called, false if superseded, nil outside a managed post event
+function AutoSession.with_current_save(callback)
+  return require("auto-session.atomic").with_current_save(callback)
 end
 
 ---Save the given name, active manual session or current directory, in that order.
@@ -793,8 +793,8 @@ function AutoSession.restore_session(session_name, opts)
     end
 
     if
-      conflicting_layout(session_path)
-      or conflicting_layout(legacy_session_path)
+      Storage.conflicting_layout(session_path)
+      or Storage.conflicting_layout(legacy_session_path)
       or not Lib.is_complete_session(legacy_session_path)
     then
       Lib.logger.error("Refusing to migrate incomplete or overlapping session files: " .. legacy_session_path)
@@ -811,8 +811,8 @@ function AutoSession.restore_session(session_name, opts)
     end
 
     -- Check for user commands
-    local legacy_user_commands_path = extra_path(legacy_session_path)
-    local user_commands_path = extra_path(session_path)
+    local legacy_user_commands_path = Storage.extra_path(legacy_session_path)
+    local user_commands_path = Storage.extra_path(session_path)
 
     -- Keep an existing destination and never migrate a neighboring layout.
     if Lib.is_native_session(legacy_user_commands_path) == false then
@@ -881,7 +881,7 @@ function AutoSession.restore_session_file(session_path, opts)
     Lib.logger.error("Refusing to restore an incomplete or unreadable session: " .. session_path)
     return false
   end
-  if vim.endswith(session_path, ".vim") and conflicting_layout(session_path) then
+  if vim.endswith(session_path, ".vim") and Storage.conflicting_layout(session_path) then
     Lib.logger.error("Cannot restore a layout that overlaps an extra-command file: " .. session_path)
     return false
   end
@@ -1031,28 +1031,6 @@ function AutoSession.delete_session(session_name)
   return AutoSession.delete_session_file(session_path, Lib.get_session_display_name(escaped_session_name))
 end
 
--- Compare a fresh lstat with the snapshot taken before pre_delete. This
--- detects replacements during callbacks but does not lock the path.
-local function same_version(a, b)
-  return a
-    and b
-    and a.dev == b.dev
-    and a.ino == b.ino
-    and a.size == b.size
-    and a.mtime.sec == b.mtime.sec
-    and a.mtime.nsec == b.mtime.nsec
-    and a.ctime.sec == b.ctime.sec
-    and a.ctime.nsec == b.ctime.nsec
-end
-
-local function remove_companion(path, version)
-  if version and version.type == "file" and same_version(version, uv.fs_lstat(path)) then
-    if vim.fn.delete(path) ~= 0 then
-      Lib.logger.warn("Could not delete session companion: " .. path)
-    end
-  end
-end
-
 ---Delete a session file and its unchanged companions.
 ---@param session_path string The filename to delete
 ---@param session_name? string Display name for hooks and messages
@@ -1060,18 +1038,11 @@ end
 function AutoSession.delete_session_file(session_path, session_name)
   local path = vim.fn.fnamemodify(session_path, ":p")
   session_name = session_name or Lib.get_session_display_name(vim.fn.fnamemodify(path, ":t"))
-  local version = uv.fs_lstat(path)
-  if not version or is_command_file(path) then
-    return false
-  end
-
-  local extra, shada = extra_path(path), path .. ".shada"
-  local commands, history = uv.fs_lstat(extra), uv.fs_lstat(shada)
-  AutoSession.run_cmds("pre_delete", session_name)
-
-  -- A hook can yield to another editor or replace the session itself.
-  if not same_version(version, uv.fs_lstat(path)) or vim.fn.delete(path) ~= 0 then
-    Lib.logger.error("Failed to delete session: " .. session_name)
+  local ok, deleted = pcall(Storage.delete, path, function()
+    AutoSession.run_cmds("pre_delete", session_name)
+  end)
+  if not ok or not deleted then
+    Lib.logger.error("Failed to delete session: " .. (ok and session_name or tostring(deleted)))
     return false
   end
 
@@ -1090,14 +1061,6 @@ function AutoSession.delete_session_file(session_path, session_name)
     end
   end
 
-  -- Companions are best effort. Another editor may already have recreated
-  -- the primary or replaced a companion since we took the snapshots.
-  if commands and Lib.is_native_session(extra) == false and not uv.fs_lstat(path) then
-    remove_companion(extra, commands)
-  end
-  if history and not uv.fs_lstat(path) then
-    remove_companion(shada, history)
-  end
   AutoSession.run_cmds("post_delete", session_name)
   vim.notify("Session deleted: " .. session_name)
   return true
