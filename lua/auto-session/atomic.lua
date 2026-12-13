@@ -5,7 +5,11 @@ local M = {}
 
 -- A rename over a symlink would replace the link. Follow it as :mksession!
 -- does, while keeping the logical name for v:this_session and companions.
-local function destination(path)
+local function destination(path, opts)
+  if opts.follow_symlinks == false then
+    local entry = uv.fs_lstat(path)
+    assert(not entry or entry.type ~= "link", "Refusing a session symlink: " .. path)
+  end
   local target = vim.fn.resolve(path)
   local stat, err, code = uv.fs_lstat(target)
   if not stat then
@@ -61,19 +65,20 @@ end
 
 ---Stage and validate the script, then publish it with a same-filesystem rename.
 ---@param path string Absolute logical session path, possibly a symlink
+---@param opts AutoSession.AtomicOptions
 ---@param companions fun(check_current: fun()): boolean Recheck ownership after hooks
 ---@return boolean ok True if the script and follow-up work both succeeded
 ---@return boolean published True once rename succeeded, even on a later error
 ---@return string? err
-function M.save(path, companions)
+function M.save(path, opts, companions)
   local previous = vim.v.this_session
   local published = false
   local temp
   local ok, err = pcall(function()
-    local target, stat = destination(path)
+    local target, stat = destination(path, opts)
     -- nvim_exec_autocmds would force nested events during VimLeavePre
     -- and DirChangedPre, where native :mksession suppresses them.
-    local events = vim.fn.state("x") == ""
+    local events = opts.nested_events or vim.fn.state("x") == ""
     -- SessionWritePre is absent on Neovim 0.12.0.
     if events and vim.fn.exists("##SessionWritePre") == 1 then
       vim.api.nvim_exec_autocmds("SessionWritePre", { modeline = false })
@@ -91,7 +96,7 @@ function M.save(path, companions)
     vim.v.this_session = previous
 
     -- A hook or another editor may have changed the destination.
-    local current, existing = destination(path)
+    local current, existing = destination(path, opts)
     assert(current == target, "Session target changed: " .. path)
     local version = assert(uv.fs_stat(file))
     if existing and vim.fn.has("win32") == 0 then

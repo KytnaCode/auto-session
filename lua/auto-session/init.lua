@@ -12,6 +12,7 @@ local AutoSession = {}
 -- Capture argv before file explorers can rewrite it. A sourced session takes
 -- over the workspace, so restore_session_file then drops these startup filters.
 local launch_argv = nil
+local saving = false
 
 ---Configure the plugin before VimEnter. Autocmds are registered only once.
 ---@param config? AutoSession.Config
@@ -312,7 +313,7 @@ end
 ---Apply filters, creation policy and empty-session cleanup before saving.
 ---@return boolean saved False also covers skipped saves and empty-session deletion.
 function AutoSession.auto_save_session()
-  if not auto_save_conditions_met() then
+  if saving or not auto_save_conditions_met() then
     Lib.logger.debug("Auto save conditions not met")
     return false
   end
@@ -339,14 +340,6 @@ function AutoSession.auto_save_session()
       AutoSession.delete_session(current_session)
     end
     return false
-  end
-
-  if Config.close_unsupported_windows then
-    -- Wrap in pcall in case there's an error while trying to close windows
-    local success, result = pcall(Lib.close_unsupported_windows, Config.close_unsupported_windows)
-    if not success then
-      Lib.logger.debug("Error closing unsupported windows: " .. result)
-    end
   end
 
   -- Don't try to show a message as we're exiting
@@ -379,11 +372,12 @@ end
 ---Get the hook commands from the config and run them
 ---@param hook_name string
 ---@param arg? any Optional argument for a lua hook function
+---@param fail_fast? boolean
 ---@return table|nil Results of the commands
 ---@return boolean failed
-function AutoSession.run_cmds(hook_name, arg)
+function AutoSession.run_cmds(hook_name, arg, fail_fast)
   local cmds = Config[hook_name .. "_cmds"] --[[@as HookCmd[] ]]
-  return Lib.run_hook_cmds(cmds, hook_name, arg)
+  return Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
 end
 
 -- Neovim automatically sources <stem>x.vim after <stem>.vim. A second
@@ -440,11 +434,7 @@ end
 ---@param check_current? fun() Recheck atomic write ownership after callbacks
 ---@return boolean
 local function save_extra_cmds(session_path, session_name, check_current)
-  local data, failed = AutoSession.run_cmds("save_extra", session_name)
-  if failed then
-    -- A failed collector must not replace good commands with partial output.
-    return false
-  end
+  local data = AutoSession.run_cmds("save_extra", session_name, true)
   local extra_file = extra_path(session_path)
 
   -- A collector may return one multiline string or a list of commands.
@@ -665,105 +655,102 @@ end
 ---@field show_message? boolean Show a success notification (default true)
 ---@field is_autosave? boolean Honor pre_save vetoes for automatic saves
 
+-- Hook errors abort the save. A false result only vetoes automatic work.
+local function prepare_save(name, automatic)
+  if automatic then
+    local results = AutoSession.run_cmds("pre_autosave", name, true)
+    if vim.tbl_contains(results or {}, false) then
+      return false
+    end
+    if Config.close_unsupported_windows then
+      Lib.close_unsupported_windows(Config.close_unsupported_windows)
+    end
+  end
+  Lib.close_ignored_filetypes(Config.close_filetypes_on_save)
+  local results = AutoSession.run_cmds("pre_save", name, true)
+  return not automatic or not vim.tbl_contains(results or {}, false)
+end
+
+local function save(ctx, opts)
+  local dir = Lib.validate_root_dir(AutoSession.get_root_dir())
+  if not ctx.name or ctx.name == "" then
+    ctx.name = get_session_name()
+  end
+  local name = ctx.name
+  local filename = get_session_file_name(name)
+  local path = vim.fn.fnamemodify(dir .. filename, ":p")
+  ctx.path = path
+  assert(not conflicting_layout(path), "Session name conflicts with an extra-command file: " .. path)
+  local manual = Config.single_session_mode or filename ~= get_session_file_name(nil)
+  if not prepare_save(name, ctx.is_autosave) then
+    return false
+  end
+
+  -- The main script can succeed even if a companion fails afterwards.
+  local function companions(check_current)
+    if Config.save_and_restore_shada then
+      vim.cmd("wshada! " .. Lib.escape_string_for_vim(path) .. ".shada")
+    end
+    return save_extra_cmds(path, name, check_current)
+  end
+
+  if manual or AutoSession.manually_named_session then
+    AutoSession.manually_named_session = manual
+  end
+  if Config.atomic_save then
+    local options = type(Config.atomic_save) == "table" and Config.atomic_save or {}
+    local ok, published, err = require("auto-session.atomic").save(path, options, companions)
+    ctx.published = published
+    if not ok then
+      error(err, 0)
+    end
+  else
+    -- Direct saves retain the original argument-list behavior.
+    vim.cmd("%argdelete")
+    vim.cmd("mks! " .. Lib.escape_string_for_vim(path))
+    ctx.published = true
+    assert(companions(), "Cannot update extra commands for " .. path)
+  end
+
+  AutoSession.run_cmds("post_save", name)
+  if opts.show_message ~= false then
+    vim.notify("Saved session: " .. Lib.get_session_display_name(filename))
+  end
+  return true
+end
+
 ---Save the given name, active manual session or current directory, in that order.
----With atomic_save, a companion error can return false after the script changed.
----Direct Neovim commands and user callbacks may also raise errors.
+---Keep the guard through recovery so callbacks cannot start a second save.
 ---@param session_name? string Logical name without filename encoding
 ---@param opts? SaveOpts
 ---@return boolean saved
 function AutoSession.save_session(session_name, opts)
-  opts = opts or {}
-  local session_dir = AutoSession.get_root_dir()
-  Lib.logger.debug("save_session start", { session_dir, session_name, opts })
-
-  -- Canonicalize and create session_dir if needed
-  session_dir = Lib.validate_root_dir(session_dir)
-  Lib.logger.debug("save_session validated session_dir: ", session_dir)
-
-  if not session_name or session_name == "" then
-    -- If no session name is passed in, retrieve the current session name
-    session_name = get_session_name()
-    Lib.logger.debug("save_session no session_name, using: " .. session_name)
-  end
-
-  local escaped_session_name = get_session_file_name(session_name)
-
-  Lib.logger.debug("save_session escaped session name: " .. escaped_session_name)
-
-  local session_path = session_dir .. escaped_session_name
-  if conflicting_layout(session_path) then
-    Lib.logger.error("Session name conflicts with an extra-command file: " .. session_path)
+  if saving then
     return false
   end
-
-  local was_manual = AutoSession.manually_named_session
-  -- Keep a manual name for subsequent autosaves. A veto or failed atomic
-  -- write before publication restores the previous naming mode.
-  if session_name then
-    local cwd_escaped_session_name = get_session_file_name(nil)
-
-    if escaped_session_name ~= cwd_escaped_session_name then
-      AutoSession.manually_named_session = true
-      Lib.logger.debug("Session is manually named")
+  saving = true
+  opts = opts or {}
+  local previous, manual = vim.v.this_session, AutoSession.manually_named_session
+  local ctx = { name = session_name, is_autosave = opts.is_autosave == true, published = false }
+  local ok, result = pcall(save, ctx, opts)
+  if not ok or not result then
+    if not ctx.published then
+      AutoSession.manually_named_session = manual
+      vim.v.this_session = previous
     end
-  end
-
-  Lib.close_ignored_filetypes(Config.close_filetypes_on_save)
-
-  local results = AutoSession.run_cmds("pre_save", session_name) or {}
-
-  if opts.is_autosave then
-    Lib.logger.debug("pre_save results:", results)
-    for _, result in ipairs(results) do
-      if result == false then
-        Lib.logger.debug("pre_save hook returned false, will not auto-save", results)
-        AutoSession.manually_named_session = was_manual
-        vim.notify("Not auto-saving session because a pre_save hook returned false")
-        return false
-      end
-    end
-  end
-
-  Lib.logger.debug("save_session writing session to: " .. session_path)
-  -- Both writers update companions only after the main script is visible.
-  -- An atomic rename protects the script alone. There is no multi-file rollback.
-  local function companions(check_current)
-    if Config.save_and_restore_shada then
-      vim.cmd("wshada! " .. Lib.escape_string_for_vim(session_path) .. ".shada")
-    end
-    return save_extra_cmds(session_path, session_name, check_current)
-  end
-
-  if Config.atomic_save then
-    session_path = vim.fn.fnamemodify(session_path, ":p")
-    local ok, published, err = require("auto-session.atomic").save(session_path, companions)
+    ctx.reason = ok and "veto" or "error"
     if not ok then
-      if published then
-        Lib.logger.error("Session script saved, but follow-up failed: " .. tostring(err))
-      else
-        AutoSession.manually_named_session = was_manual
-        Lib.logger.error("Failed to save session: " .. tostring(err))
-      end
-      return false
+      ctx.error = tostring(result)
     end
-  else
-    -- Avoid adding closed buffers back through argadd on restore.
-    vim.cmd("%argdelete")
-    vim.cmd("mks! " .. Lib.escape_string_for_vim(session_path))
-    if not companions() then
-      Lib.logger.error("Session script saved, but updating extra commands failed: " .. session_path)
-      return false
-    end
+    AutoSession.run_cmds("save_failed", ctx)
   end
-
-  AutoSession.run_cmds("post_save", session_name)
-
-  Lib.logger.debug("Saved session: " .. Lib.unescape_session_name(escaped_session_name))
-  if opts.show_message == nil or opts.show_message then
-    vim.notify("Saved session: " .. Lib.get_session_display_name(escaped_session_name))
+  saving = false
+  if not ok then
+    local message = ctx.published and "Session script saved, but follow-up failed: " or "Failed to save session: "
+    Lib.logger.error(message .. tostring(result))
+    return false
   end
-
-  return true
+  return result
 end
 
 ---@class RestoreOpts

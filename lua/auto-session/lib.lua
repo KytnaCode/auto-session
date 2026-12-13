@@ -570,9 +570,10 @@ end
 ---@param cmds HookCmd[] List of commands to run
 ---@param hook_name string Name of the hook being run
 ---@param arg? any Optional argument for a lua hook function
+---@param fail_fast? boolean Abort preparation before a later hook can publish partial data
 ---@return table|nil Results of successful commands
 ---@return boolean failed Whether any hook threw an error
-function Lib.run_hook_cmds(cmds, hook_name, arg)
+function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
   if Lib.is_empty_table(cmds) then
     return nil, false
   end
@@ -591,6 +592,9 @@ function Lib.run_hook_cmds(cmds, hook_name, arg)
     end
 
     if not success then
+      if fail_fast then
+        error(string.format("%s hook failed: %s", hook_name, result), 0)
+      end
       failed = true
       Lib.logger.error(string.format("Error running %s. error: %s", cmd, result))
     else

@@ -14,7 +14,7 @@ local M = {}
 ---Saving / restoring
 ---@field enabled? boolean
 ---@field auto_save? boolean
----@field atomic_save? boolean
+---@field atomic_save? boolean|AutoSession.AtomicOptions
 ---@field auto_restore? boolean
 ---@field auto_create? boolean|fun(): should_create_session:boolean
 ---@field auto_restore_last_session? boolean
@@ -61,6 +61,8 @@ local M = {}
 ---@field session_lens? SessionLens
 ---
 ---Hooks
+---@field pre_autosave_cmds? (string|fun(session_name:string): boolean|nil)[] Run before automatic window cleanup
+---@field save_failed_cmds? (string|fun(failure:AutoSession.SaveFailure))[] Recover after a veto or a failed save
 ---@field pre_save_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic save
 ---@field post_save_cmds? (string|fun(session_name:string))[] Called after a successful save
 ---@field pre_restore_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic restore
@@ -71,6 +73,18 @@ local M = {}
 ---@field pre_cwd_changed_cmds? (string|fun())[] Called after the outgoing autosave attempt
 ---@field post_cwd_changed_cmds? (string|fun())[] Called after the incoming restore attempt
 ---@field save_extra_cmds? (string|fun(session_name:string): string|string[]|nil)[] Return commands to run when the session loads
+---
+---@class AutoSession.AtomicOptions
+---@field nested_events? boolean Emit write events inside autocmds (default false)
+---@field follow_symlinks? boolean Follow primary session links (default true)
+---
+---@class AutoSession.SaveFailure
+---@field name? string
+---@field path? string
+---@field is_autosave boolean
+---@field published boolean Whether the writer published the main script
+---@field reason "error"|"veto"
+---@field error? string
 ---
 ---Picker options
 ---@class SessionLens
@@ -100,7 +114,7 @@ local defaults = {
   -- Saving / restoring
   enabled = true, -- Enable automatic session management
   auto_save = true, -- Save on exit
-  atomic_save = false, -- Write session scripts to a temporary file and rename them into place
+  atomic_save = false, -- Enable atomic replacement with true or an options table
   auto_restore = true, -- Restore on startup
   auto_create = true, -- Allow new sessions on autosave, or supply a predicate
   auto_restore_last_session = false, -- Try the most recently saved session if startup restore fails
