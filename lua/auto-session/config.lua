@@ -64,6 +64,7 @@ local M = {}
 ---Hooks
 ---@field pre_autosave_cmds? (string|fun(session_name:string): boolean|nil)[] Run before automatic window cleanup
 ---@field save_failed_cmds? (string|fun(failure:AutoSession.SaveFailure))[] Recover after a veto or a failed save
+---@field save_complete_cmds? (string|fun(result:AutoSession.SaveCompletion))[] Called last on success, veto or error
 ---@field pre_save_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic save
 ---@field post_save_cmds? (string|fun(session_name:string))[] Called after a successful save
 ---@field pre_restore_cmds? (string|fun(session_name:string): boolean|nil)[] Return false to veto an automatic restore
@@ -83,13 +84,19 @@ local M = {}
 ---@field nested_events? boolean Emit write events inside autocmds (default false)
 ---@field follow_symlinks? boolean Follow primary session links (default true)
 ---
----@class AutoSession.SaveFailure
+---@class AutoSession.SaveContext
 ---@field name? string
 ---@field path? string
 ---@field is_autosave boolean
 ---@field published boolean Whether the writer published the main script
----@field reason "error"|"veto"
 ---@field error? string
+---
+---@class AutoSession.SaveFailure : AutoSession.SaveContext
+---@field reason "error"|"veto"
+---
+---@class AutoSession.SaveCompletion : AutoSession.SaveContext
+---@field reason "success"|"error"|"veto"
+---@field success boolean Whether the save succeeded, including companion writes
 ---
 ---Picker options
 ---@class SessionLens

@@ -737,7 +737,7 @@ function AutoSession.with_current_save(callback)
 end
 
 ---Save the given name, active manual session or current directory, in that order.
----Keep the guard through recovery so callbacks cannot start a second save.
+---Keep the guard through completion so callbacks cannot start a second save.
 ---@param session_name? string Logical name without filename encoding
 ---@param opts? SaveOpts
 ---@return boolean saved
@@ -759,8 +759,14 @@ function AutoSession.save_session(session_name, opts)
     if not ok then
       ctx.error = tostring(result)
     end
-    AutoSession.run_cmds("save_failed", ctx)
+    -- Keep the failure hook's original shape and isolate its mutations
+    -- from observers of the final result.
+    AutoSession.run_cmds("save_failed", vim.deepcopy(ctx))
+  else
+    ctx.reason = "success"
   end
+  ctx.success = ctx.reason == "success"
+  AutoSession.run_cmds("save_complete", ctx)
   saving = false
   if not ok then
     local message = ctx.published and "Session script saved, but follow-up failed: " or "Failed to save session: "
