@@ -25,6 +25,9 @@ function M.check_destination(path, opts)
     return path, writable(path)
   end
   local target = vim.fn.resolve(path)
+  if target ~= path then
+    Storage.entry(path) -- resolve() can also change the spelling of an alias.
+  end
   return target, writable(target)
 end
 
