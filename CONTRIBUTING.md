@@ -131,6 +131,8 @@ make tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
   tests/managed_files_spec.lua tests/restart_spec.lua
 ```
 
+On macOS, run `export TMPDIR="$(cd "$TMPDIR" && pwd -P)"` first. This lets the injected rename failure compare the same physical path as the session writer.
+
 Keep the workflow's dependency revisions aligned with `scripts/lazy_init.lua`. During CI the runner populates `.test/plugins` directly. The docs job runs `make docs` with pinned panvimdoc and fails on a diff. Include regenerated files in your PR. To check the workflow files themselves, run `actionlint` from the repository root.
 
 ## Before sharing changes

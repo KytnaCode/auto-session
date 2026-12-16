@@ -75,6 +75,12 @@ jobs:
       - name: Check native session files and recovery
         if: runner.os != 'Linux'
         run: |
+          # macOS aliases /var to /private/var. The injected rename failure
+          # compares tempname() with the canonical destination byte for byte.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            TMPDIR=$(cd "$TMPDIR" && pwd -P)
+            export TMPDIR
+          fi
           make tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
             tests/delete_failure_spec.lua tests/restore_safety_spec.lua \
             tests/managed_files_spec.lua tests/restart_spec.lua
