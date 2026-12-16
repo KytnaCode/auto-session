@@ -83,4 +83,4 @@ jobs:
           fi
           make tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
             tests/delete_failure_spec.lua tests/restore_safety_spec.lua \
-            tests/managed_files_spec.lua tests/restart_spec.lua
+            tests/managed_files_spec.lua tests/restart_spec.lua tests/session_identity_spec.lua
