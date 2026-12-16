@@ -121,6 +121,20 @@ git diff -- README.md doc/auto-session.txt
 
 If panvimdoc is already available elsewhere, use `make docs PANVIMDOC=/path/to/panvimdoc.sh`. The script needs the surrounding panvimdoc checkout. The target runs `make readme` first, generates `doc/auto-session.txt` and rebuilds ignored `doc/tags`. Open `:help auto-session-commands` in the demo to inspect the result. A second run should produce no further changes. Keep the flags aligned with [the documentation workflow](.github/workflows/docgen.yml).
 
+## Reproduce fork CI
+
+Pull requests, pushes to `main` and manual runs verify the checkout with read-only permissions. Linux runs both suites on Neovim 0.12.0 and 0.13.0 with fzf available. Windows and macOS run the session file and recovery regressions on 0.13.0. To repeat those checks locally, run the following from a clean checkout.
+
+```sh
+make tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
+  tests/delete_failure_spec.lua tests/restore_safety_spec.lua \
+  tests/managed_files_spec.lua tests/restart_spec.lua
+```
+
+On macOS, run `export TMPDIR="$(cd "$TMPDIR" && pwd -P)"` first. This lets the injected rename failure compare the same physical path as the session writer.
+
+Keep the workflow's dependency revisions aligned with `scripts/lazy_init.lua`. During CI the runner populates `.test/plugins` directly. The docs job runs `make docs` with pinned panvimdoc and fails on a diff. Include regenerated files in your PR. To check the workflow files themselves, run `actionlint` from the repository root.
+
 ## Before sharing changes
 
 ```sh
