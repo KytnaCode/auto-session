@@ -54,6 +54,7 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | Commands or names with spaces | `make tests/cmds_spec.lua` |
 | Empty exits, stale editors and automatic policy | `make tests/empty_session_spec.lua` |
 | Per-window exceptions and edited drafts | `make tests/preserve_window_spec.lua` |
+| Logical names, case collisions, discovery and concurrent legacy deletion | `make tests/session_identity_spec.lua` |
 | Legacy name migration and destination conflicts | `make tests/legacy_companions_spec.lua` |
 | Restore races, thrown callbacks and corrupt ShaDa | `make tests/restore_safety_spec.lua` |
 | File ownership, collisions, orphan cleanup | `make tests/session_files_spec.lua` |
