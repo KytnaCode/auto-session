@@ -12,8 +12,12 @@ end
 ---Only purge a missing directory. A permissions error is not evidence of absence.
 local function purge_orphaned_sessions()
   for _, session in ipairs(Lib.get_session_list(AutoSession.get_root_dir())) do
-    if not Lib.is_named_session(session.session_name) then
+    if not session.legacy and not Lib.is_named_session(session.session_name) then
+      -- A literal pipe in an existing POSIX path can look like a tag.
       local _, _, code = vim.uv.fs_stat(session.display_name_component)
+      if code == "ENOENT" and vim.fn.has("win32") == 0 and session.display_name_component ~= session.session_name then
+        _, _, code = vim.uv.fs_stat(session.session_name)
+      end
       if code == "ENOENT" or code == "ENOTDIR" then
         AutoSession.delete_session_file(session.path, session.display_name)
       end

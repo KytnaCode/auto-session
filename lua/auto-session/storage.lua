@@ -6,11 +6,50 @@ local Config = require("auto-session.config")
 local Lib = require("auto-session.lib")
 local M = {}
 
+-- The same lookup can succeed for two spellings on a folding volume.
+-- Probe a case variant of the actual file, independent of 'fileignorecase'.
+-- Most filesystems either miss it or return the stored spelling directly.
+-- Inspect directory entries only when the filesystem cannot tell us (or
+-- resolving a symlink would give the target's spelling instead).
+local function exact_spelling(path, stat)
+  local name = vim.fs.basename(path)
+  local alternate = name:gsub("%a", function(c)
+    return c == c:lower() and c:upper() or c:lower()
+  end)
+  if name == alternate then
+    return true
+  end
+  local dir = vim.fs.dirname(path)
+  local probe = vim.fs.joinpath(dir, alternate)
+  local other, _, code = uv.fs_lstat(probe)
+  if not other then
+    return code == "ENOENT"
+  end
+  if other.dev ~= stat.dev or other.ino ~= stat.ino then
+    return true
+  end
+  if stat.type == "file" and stat.nlink == 1 then
+    local actual = uv.fs_realpath(probe)
+    if actual and actual == uv.fs_realpath(path) then
+      return vim.fs.basename(actual) == name
+    end
+  end
+  local scan = assert(uv.fs_scandir(dir))
+  while true do
+    local entry = uv.fs_scandir_next(scan)
+    if not entry or entry == name then
+      return entry ~= nil
+    end
+  end
+end
+
 -- ENOENT is the only lookup failure that means a name is free.
 function M.entry(path)
   local stat, err, code = uv.fs_lstat(path)
   if not stat then
     assert(code == "ENOENT", err)
+  else
+    assert(exact_spelling(path, stat), "Session filename differs in case: " .. path)
   end
   return stat
 end
@@ -86,6 +125,20 @@ function M.locked(path, fn, try_once)
   end
 end
 
+-- A legacy delete must also exclude publication at the modern name.
+-- Migrations take these same two locks in a deterministic order.
+local function locked_names(first, second, fn)
+  if not second or lock_path(first) == lock_path(second) then
+    return M.locked(first, fn)
+  end
+  if lock_path(first) > lock_path(second) then
+    first, second = second, first
+  end
+  return M.locked(first, function()
+    return M.locked(second, fn)
+  end)
+end
+
 ---Snapshot before calling delete hooks. Only the exact files present
 ---at that time may be removed. A neighboring native layout is never ours.
 local function snapshot(path)
@@ -127,7 +180,7 @@ local function remove_files(path, version, files, unlink)
   return true
 end
 
-function M.delete(path, before_delete, expected)
+function M.delete(path, before_delete, expected, modern)
   local version = M.entry(path)
   if expected and not M.same_version(expected, version) then
     return false
@@ -137,8 +190,11 @@ function M.delete(path, before_delete, expected)
   end
   local files = snapshot(path)
   before_delete()
-  return M.locked(path, function()
-    if expected and not M.is_active(path) then
+  return locked_names(path, modern, function()
+    if modern and M.entry(modern) then
+      return false
+    end
+    if expected and not modern and not M.is_active(path) then
       return false
     end
     return remove_files(path, version, files, function(file)
@@ -179,6 +235,14 @@ local function session_files(path)
   return files
 end
 
+-- Check the whole layout, including metadata that an integration may
+-- access directly from a SessionLoadPost or SessionWritePost callback.
+function M.check_spelling(path)
+  for _, file in ipairs(session_files(path)) do
+    M.entry(file)
+  end
+end
+
 local function free_destination(dest)
   local files = session_files(dest)
   assert(not M.conflicting_layout(dest), "Overlapping session files: " .. dest)
@@ -191,6 +255,7 @@ end
 function M.copy(source, dest)
   return M.locked(dest, function()
     free_destination(dest)
+    assert(M.entry(source) and Lib.is_session_file(source), "Invalid copy source: " .. source)
     assert(uv.fs_copyfile(source, dest, { excl = true }))
     return true
   end)
@@ -199,17 +264,9 @@ end
 -- Link first so a concurrent creation cannot be overwritten and every
 -- original remains available until the complete destination exists. On a
 -- filesystem without hard links, leave the old names for manual recovery.
-local function migrate_locked(source, dest)
+local function migrate_locked(source, dest, files, versions)
   local targets = free_destination(dest)
-  local files, versions = session_files(source), {}
-  for i, file in ipairs(files) do
-    local stat = M.entry(file)
-    assert(not stat or (stat.type == "file" and stat.nlink == 1), "Unsafe legacy file: " .. file)
-    versions[i] = stat
-  end
-  assert(versions[#files] and Lib.is_complete_session(source), "Missing or incomplete legacy session: " .. source)
   assert(not M.conflicting_layout(source), "Overlapping legacy layout: " .. source)
-
   local linked = {}
   local ok, err = pcall(function()
     for i, file in ipairs(files) do
@@ -247,20 +304,22 @@ local function migrate_locked(source, dest)
   end
 end
 
-function M.migrate(source, dest)
-  -- Take both locks in a stable order. Adjacent names can share a lock.
-  local first, second = source, dest
-  if lock_path(first) > lock_path(second) then
-    first, second = second, first
+-- Preflight all slots before user hooks. Commit only after a restore
+-- veto is no longer possible. Revalidate both names under the locks.
+function M.prepare_migration(source, dest, expected)
+  free_destination(dest)
+  local files, versions = session_files(source), {}
+  for i, file in ipairs(files) do
+    local stat = M.entry(file)
+    assert(not stat or (stat.type == "file" and stat.nlink == 1), "Unsafe legacy file: " .. file)
+    versions[i] = stat
   end
-  M.locked(first, function()
-    if lock_path(first) == lock_path(second) then
-      return migrate_locked(source, dest)
-    end
-    M.locked(second, function()
-      migrate_locked(source, dest)
+  assert(M.same_version(expected, versions[#files]), "Legacy session changed: " .. source)
+  return function()
+    locked_names(source, dest, function()
+      migrate_locked(source, dest, files, versions)
     end)
-  end)
+  end
 end
 
 return M

@@ -14,8 +14,7 @@ local uv = vim.uv
 ---@return string
 function Lib.current_session_name(tail_only)
   tail_only = tail_only or false
-  -- get the filename without the extension
-  local file_name = vim.fn.fnamemodify(vim.v.this_session, ":t:r")
+  local file_name = vim.fn.fnamemodify(vim.v.this_session, ":t")
   if not tail_only then
     return Lib.get_session_display_name(file_name)
   end
@@ -108,7 +107,7 @@ end
 ---@param dir string Session name to be unescaped
 ---@return string The unescaped session name
 local function legacy_win32_unescaped_dir(dir)
-  dir = dir:gsub("++", ":")
+  dir = dir:gsub("%+%+", ":")
   if not vim.o.shellslash then
     dir = dir:gsub("-", "\\")
   else
@@ -213,32 +212,51 @@ function Lib.legacy_unescape_session_name(escaped_session_name)
   return (escaped_session_name:gsub("%%", "/"))
 end
 
----Returns true if file_name is in the legacy format
----@param file_name string The filename to look at
----@return boolean True if file_name is in the legacy format
-function Lib.is_legacy_file_name(file_name)
-  if IS_WIN32 then
-    return file_name:match("^[%a]++") ~= nil
+-- Decode exactly one filename layer. In the old Unix format a percent
+-- meant a slash, so "one%20two" could also mean "one/20two". A spelling
+-- the current writer can produce always belongs to the current format.
+-- Reserve hex case variants too, even on a case-sensitive filesystem.
+---@param file string Basename including .vim
+---@param windows? boolean Platform override for testing the on-disk formats
+---@return string? name Nil means no safe logical key
+---@return boolean legacy
+function Lib.session_identity(file, windows)
+  local stem = file:match("^(.+)%.vim$")
+  if not stem then
+    return nil, false
   end
-
-  if file_name:match("^[%w]+%.vim$") then
-    return false
+  local decoded = Lib.percent_decode(stem)
+  local encoded = Lib.percent_encode(decoded)
+  if encoded == stem then
+    return decoded, false
   end
-
-  if file_name:sub(1, 1) ~= "%" then
-    return false
+  if encoded:lower() == stem:lower() then
+    return nil, false
   end
-
-  -- Unix legacy names replaced each slash with a bare percent sign. A
-  -- non-hex pair distinguishes those names from the current %HH encoding.
-  for encoded in file_name:gmatch("%%..") do
-    local hex = encoded:sub(2)
-    if not hex:match("^%x%x$") then
-      return true
+  if windows == nil then
+    windows = IS_WIN32
+  end
+  if windows then
+    -- Only a single drive-root separator is identifiable. Every later
+    -- dash could be part of a component or a directory boundary.
+    if stem:find("[/\\:]") then
+      return nil, false
     end
+    if stem:find("++", 1, true) or stem:find("-", 1, true) then
+      local drive, leaf = stem:match("^(%a)%+%+%-([^%-]*)$")
+      if not drive or leaf:find("++", 1, true) then
+        return nil, true
+      end
+      return drive .. (vim.o.shellslash and ":/" or ":\\") .. leaf, true
+    end
+    return stem, true
   end
+  return (stem:gsub("%%", "/")), true
+end
 
-  return false
+function Lib.is_legacy_file_name(file_name)
+  local _, legacy = Lib.session_identity(file_name)
+  return legacy
 end
 
 ---Returns a string escaped for use in Ex commands with file paths
@@ -299,7 +317,7 @@ end
 ---@param escaped_session_name string Encoded basename with its .vim extension
 ---@return string session_name Logical name including any branch and tag
 function Lib.escaped_session_name_to_session_name(escaped_session_name)
-  return (Lib.unescape_session_name(escaped_session_name):gsub("%.vim$", ""))
+  return Lib.unescape_session_name((escaped_session_name:gsub("%.vim$", "")))
 end
 
 ---Get session name from escaped session path
@@ -316,6 +334,9 @@ function Lib.get_session_display_name_as_table(escaped_session_name)
   local session_name = Lib.escaped_session_name_to_session_name(escaped_session_name)
   local splits = vim.split(session_name, "|")
 
+  if #splits > 3 then
+    return { session_name }
+  end
   if #splits == 1 then
     return splits
   end
@@ -469,11 +490,18 @@ function Lib.load_session_control_file(session_control_file_path)
   return json --[[@as table]]
 end
 
-local function decode_filename(file)
-  if Lib.is_legacy_file_name(file) then
-    return (Lib.legacy_unescape_session_name(file):gsub("%.vim$", ""))
+-- A picker restores by logical name but deletes by path. Hide a shadowed
+-- legacy row so these actions always refer to the same layout.
+local function discovered_name(dir, file)
+  local name, legacy = Lib.session_identity(file)
+  if name and legacy then
+    local modern = vim.fs.joinpath(dir, Lib.escape_session_name(name) .. ".vim")
+    local _, _, code = uv.fs_lstat(modern)
+    if code ~= "ENOENT" then
+      return nil
+    end
   end
-  return Lib.escaped_session_name_to_session_name(file)
+  return name, legacy
 end
 
 local function newer(a, b)
@@ -491,10 +519,13 @@ function Lib.get_latest_session(session_dir)
   for _, file in ipairs(vim.fn.readdir(session_dir)) do
     local stat = session_stat(vim.fs.joinpath(session_dir, file))
     if stat and (not time or newer(stat.mtime, time)) then
-      latest, time = file, stat.mtime
+      local name = discovered_name(session_dir, file)
+      if name then
+        latest, time = name, stat.mtime
+      end
     end
   end
-  return latest and decode_filename(latest)
+  return latest
 end
 
 ---Complete literal prefixes, including characters such as "[" and "%".
@@ -506,8 +537,8 @@ function Lib.complete_session_for_dir(session_dir, arg_lead)
   if vim.fn.isdirectory(session_dir) == 1 then
     for _, file in ipairs(vim.fn.readdir(session_dir)) do
       if Lib.is_session_file(vim.fs.joinpath(session_dir, file)) then
-        local name = decode_filename(file)
-        if vim.startswith(name, arg_lead) then
+        local name = discovered_name(session_dir, file)
+        if name and vim.startswith(name, arg_lead) then
           table.insert(names, name)
         end
       end
@@ -686,6 +717,7 @@ end
 
 ---@class SessionEntry
 ---@field session_name string Decoded lookup key for restore_session
+---@field legacy boolean Whether a legacy migration would be needed
 ---@field display_name_component string Unshortened name or directory without annotations
 ---@field annotation_component string Display suffix for a branch, tag or legacy name
 ---@field display_name string Picker label, possibly shortened
@@ -717,43 +749,44 @@ function Lib.get_session_list(sessions_dir)
   local Config = require("auto-session.config")
   local shorten_paths = Config.session_lens and Config.session_lens.shorten_paths ~= false
 
-  return vim.tbl_map(function(file_name)
-    local session_name
-    local display_name_component
+  local entries = {}
+  for _, file_name in ipairs(files) do
+    local session_name, legacy = discovered_name(sessions_dir, file_name)
+    if session_name then
+      local display_name_component = session_name
 
-    -- an annotation about the session, added to display_name after any path processing
-    local annotation = ""
-    if Lib.is_legacy_file_name(file_name) then
-      session_name = (Lib.legacy_unescape_session_name(file_name):gsub("%.vim$", ""))
-      display_name_component = session_name
-      annotation = " (legacy)"
-    else
-      session_name = Lib.escaped_session_name_to_session_name(file_name)
-      display_name_component = session_name
-      local name_components = Lib.get_session_display_name_as_table(file_name)
-      if #name_components > 1 then
-        display_name_component = name_components[1]
-        annotation = " " .. name_components[2]
+      -- an annotation about the session, added to display_name after any path processing
+      local annotation = ""
+      if legacy then
+        annotation = " (legacy)"
+      else
+        local name_components = Lib.get_session_display_name_as_table(file_name)
+        if #name_components > 1 then
+          display_name_component = name_components[1]
+          annotation = " " .. name_components[2]
+        end
       end
+
+      local display_name_component_for_display = display_name_component
+      if shorten_paths then
+        display_name_component_for_display = Lib.shorten_path(display_name_component_for_display)
+      end
+
+      local display_name = display_name_component_for_display .. annotation
+
+      entries[#entries + 1] = {
+        session_name = session_name,
+        legacy = legacy,
+        -- include the components in case telescope wants to shorten the path
+        display_name_component = display_name_component,
+        annotation_component = annotation,
+        display_name = display_name,
+        file_name = file_name,
+        path = vim.fs.joinpath(sessions_dir, file_name),
+      }
     end
-
-    local display_name_component_for_display = display_name_component
-    if shorten_paths then
-      display_name_component_for_display = Lib.shorten_path(display_name_component_for_display)
-    end
-
-    local display_name = display_name_component_for_display .. annotation
-
-    return {
-      session_name = session_name,
-      -- include the components in case telescope wants to shorten the path
-      display_name_component = display_name_component,
-      annotation_component = annotation,
-      display_name = display_name,
-      file_name = file_name,
-      path = vim.fs.joinpath(sessions_dir, file_name),
-    }
-  end, files)
+  end
+  return entries
 end
 
 ---Get the name of the alternate session stored in the session control file
@@ -789,11 +822,13 @@ function Lib.get_alternate_session_name(session_control_conf)
     return nil
   end
 
-  local file_name = vim.fn.fnamemodify(sessions.alternate, ":t")
-  if Lib.is_legacy_file_name(file_name) then
-    return (Lib.legacy_unescape_session_name(file_name):gsub("%.vim$", ""))
+  local dir = require("auto-session").get_root_dir()
+  local file = vim.fn.fnamemodify(sessions.alternate, ":t")
+  local path = vim.fn.fnamemodify(dir .. file, ":p")
+  if path ~= sessions.alternate or not Lib.is_session_file(path) then
+    return nil
   end
-  return Lib.escaped_session_name_to_session_name(file_name)
+  return (discovered_name(dir, file))
 end
 
 ---Returns git branch name, if any, for the path (if passed in) or the cwd
@@ -884,9 +919,12 @@ function Lib.purge_candidates(session_dir, minutes, candidates)
   local cutoff = os.time() - minutes * 60
   local removed = {}
   for _, name in ipairs(candidates) do
-    local ok, deleted = pcall(storage.expire, session_dir .. name, cutoff)
-    if ok and deleted then
-      table.insert(removed, name)
+    local key, legacy = Lib.session_identity(name)
+    if key and not legacy then
+      local ok, deleted = pcall(storage.expire, session_dir .. name, cutoff)
+      if ok and deleted then
+        table.insert(removed, name)
+      end
     end
   end
   return removed

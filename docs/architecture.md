@@ -28,7 +28,7 @@ The `auto_*` functions in `init.lua` decide **whether** automatic work should ha
 Try `:AutoSession delete weekly notes` in the demo after saving that name. Read [delete_failure_spec.lua](../tests/delete_failure_spec.lua) beside the implementation.
 
 1. In [autocmds.lua](../lua/auto-session/autocmds.lua), `user_command_handler` joins the words after the action. The `user_commands` table sends `weekly notes` to `AutoSession.delete_session`.
-2. In [init.lua](../lua/auto-session/init.lua), `get_session_file_name` produces `weekly%20notes.vim`. `delete_session` checks the current encoding first and falls back to the legacy name. A missing session returns `false`.
+2. In [init.lua](../lua/auto-session/init.lua), `get_session_file_name` produces `weekly%20notes.vim`. `delete_session` uses the same lookup as restore and directory existence checks. A missing or ambiguous session returns `false`.
 3. `delete_session_file` delegates to `Storage.delete`. It snapshots the script and companions, runs `pre_delete_cmds` outside the lock, then acquires the lock and rechecks the primary. A hook can replace a file or let another editor run.
 4. If the script changed or its removal failed, deletion stops. The plugin keeps session identity, autosave and companions intact. It skips `post_delete_cmds`. The pre-hook itself may already have side effects.
 5. After successful removal, storage attempts to remove unchanged companions and releases the lock. Only a matching active path clears `v:this_session` and the manual-name flag and disables autosave. The caller runs `post_delete_cmds`. The return value reports the primary deletion.
@@ -48,6 +48,12 @@ For a project at `/work/app` on branch `main`, [Lib.get_session_list](../lua/aut
 | `path` | `<root_dir>/%2Fwork%2Fapp%7Cmain.vim` | Filesystem operations on the discovered file |
 
 A tag without a branch uses an empty middle field, as in `/work/app||review`. The separator is part of the stored format. A literal pipe in a name can be ambiguous when decoded. Percent encoding makes a basename safe for storage. Use `Lib.escape_string_for_vim` separately when passing the full path to an Ex command.
+
+Start with `locate` in [init.lua](../lua/auto-session/init.lua). It checks the current basename before computing a legacy candidate. An occupied but unreadable entry also blocks fallback. `Storage.entry` probes a different spelling and compares file identities to detect case folding. A directory scan is only needed when an alias resolves to the same file and realpath cannot supply its stored spelling.
+
+`Lib.session_identity` removes the literal extension and decodes the stem once. Re-encoding must reproduce the exact stem for a current name. Lowercase variants of current escapes are reserved. For a legacy match the platform decoder must recover the requested key. Unix uses percent for slash. Windows drive paths with additional dashes lose component boundaries. Old Git suffixes need a matching saved working directory and the old format cannot represent custom tags. See the [recovery instructions](../README.md#older-session-names).
+
+Discovery, completion, latest and alternate selection share this classification. Hide shadowed legacy rows because pickers restore by key and delete by path. Fzf retains the rows emitted on each reload and refuses duplicate labels. Never infer a new target from a missing history path. [Identity tests](../tests/session_identity_spec.lua) compare on-disk bytes, file IDs and editor state and publish from a second editor during deletion.
 
 Neovim treats `workx.vim` as the extra-command file for `work.vim`. It might also be a native layout named `workx`. The discovery filter inspects ambiguous filenames. The save and restore paths check for conflicts before writing or sourcing. Discovery recognizes native headers. `Lib.is_extra_commands` is more conservative about removal because an incomplete or annotated `SessionLoad` assignment can belong to another layout. Never delete companions just by matching a suffix. [Session ownership tests](../tests/session_files_spec.lua) cover both save modes.
 
@@ -96,7 +102,7 @@ The writer suppresses events on the temporary path and emits supported write eve
 
 ### Legacy migration
 
-`Storage.migrate` locks both names in a stable order and handles shared locks once. It uses the same destination checks as picker copies. A command file already at the destination could run on restore even if the old layout never had any commands. Refuse every occupied slot, including registered suffixes.
+`Storage.prepare_migration` snapshots the old layout before pre-restore hooks. A veto leaves all filenames intact. After the hooks, the returned function locks both names in a stable order and handles shared locks once. A legacy delete takes the same locks and aborts if another editor has published the modern name. It uses the same destination checks as picker copies. A command file already at the destination could run on restore even if the old layout never had any commands. Refuse every occupied slot, including registered suffixes.
 
 Link companions first and the layout last, then verify both sets of names. Hard links preserve permissions and fail if a name already exists. Removing the old primary commits the migration. On earlier errors, remove only unchanged links created by this attempt. Ordinary cleanup errors can leave duplicate names. A crash can strand locks or links, so inspect the directory before retrying. See [migration tests](../tests/legacy_companions_spec.lua).
 

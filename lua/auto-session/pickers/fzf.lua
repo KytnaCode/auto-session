@@ -11,32 +11,7 @@ local function is_available()
   return ok and fzf
 end
 
----Find the session for the display name
----@param selected table But we only consider the first element
----@return table|nil
-local function find_session_by_display_name(selected)
-  if not selected or #selected == 0 then
-    Lib.logger.error("No session selected?")
-    return
-  end
-
-  -- no metadata with Fzf, so have to find the session by display_name
-  local sessions = Lib.get_session_list(AutoSession.get_root_dir())
-  for _, session in ipairs(sessions) do
-    if session.display_name == selected[1] then
-      return session
-    end
-  end
-
-  Lib.logger.error("Couldn't find selected session: " .. selected[1])
-end
-
-local function on_session_selected(selected)
-  local session = find_session_by_display_name(selected)
-  if not session then
-    return
-  end
-
+local function on_session_selected(session)
   -- Defer session loading function to fix issue with Fzf and terminal sessions:
   -- https://github.com/rmagatti/auto-session/issues/391
   vim.defer_fn(function()
@@ -44,12 +19,7 @@ local function on_session_selected(selected)
   end, 50)
 end
 
-local function on_session_deleted(selected)
-  local session = find_session_by_display_name(selected)
-  if not session then
-    return
-  end
-
+local function on_session_deleted(session)
   AutoSession.delete_session_file(session.path, session.display_name)
 end
 
@@ -62,14 +32,9 @@ local function on_alternate_session(_)
   end)
 end
 
-local function on_copy_session(selected)
-  local session = find_session_by_display_name(selected)
-  if not session then
-    return
-  end
-
-  local new_name = vim.fn.input("New session name: ", selected[1])
-  if not new_name or new_name == "" or new_name == selected[1] then
+local function on_copy_session(session)
+  local new_name = vim.fn.input("New session name: ", session.session_name)
+  if not new_name or new_name == "" or new_name == session.session_name then
     return
   end
   AutoSession.copy_session_file(session.path, new_name)
@@ -104,6 +69,26 @@ local function open_session_picker()
 
   local fzf_lua = require("fzf-lua")
   local fzf_path = require("fzf-lua.path")
+
+  -- Fzf returns text, not the row object. Keep the rows we showed and
+  -- refuse duplicate labels instead of picking a file by directory order.
+  local rows = {}
+  local function find_session_by_display_name(selected)
+    local row = selected and rows[selected[1]]
+    if not row then
+      Lib.logger.error("Unknown or ambiguous session label. Use the full session name.")
+      return nil
+    end
+    return row
+  end
+  local function action(callback)
+    return function(selected)
+      local row = find_session_by_display_name(selected)
+      if row then
+        callback(row)
+      end
+    end
+  end
 
   local previewer
   local preview
@@ -159,8 +144,11 @@ local function open_session_picker()
 
   fzf_lua.fzf_exec(function(fzf_cb)
     local sessions = Lib.get_session_list(AutoSession.get_root_dir())
+    rows = {}
     for _, session in ipairs(sessions) do
-      fzf_cb(session.display_name)
+      local label = session.display_name
+      rows[label] = rows[label] == nil and session or false
+      fzf_cb(label)
     end
     fzf_cb()
   end, {
@@ -169,9 +157,9 @@ local function open_session_picker()
     },
     _headers = { "actions" },
     actions = {
-      ["default"] = on_session_selected,
+      ["default"] = action(on_session_selected),
       [config_to_fzf_key_binding(keymaps.delete_session)] = {
-        fn = on_session_deleted,
+        fn = action(on_session_deleted),
         header = "delete",
         reload = true,
       },
@@ -180,7 +168,7 @@ local function open_session_picker()
         header = "alternate",
       },
       [config_to_fzf_key_binding(keymaps.copy_session)] = {
-        fn = on_copy_session,
+        fn = action(on_copy_session),
         header = "copy",
         reload = true,
       },

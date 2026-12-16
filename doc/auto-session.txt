@@ -315,13 +315,35 @@ the global file.
 
 OLDER SESSION NAMES                 *auto-session-storage-older-session-names*
 
-When only an older filename exists, restore migrates the script, its extra
-commands, ShaDa and registered companions together. An occupied destination, an
-ambiguous neighboring layout or a filesystem without hard-link support stops
-automatic migration. Back up the directory, close other writers and inspect
-both sets of names. Resolve conflicting files before retrying. On filesystems
-without hard links, move each companion to the new name manually and move the
-script last. Keep private backups of executable command files.
+Use the logical name in commands. For example, `:AutoSession restore one two`
+opens `one%20two.vim`. The literal name `one%20two` has its own file,
+`one%2520two.vim`. Asking for `one%20two` or `one/20two` cannot delete or
+migrate the session named `one two`. Match the saved capitalization even on a
+case-insensitive volume.
+
+An exact current filename wins. Only a missing file allows a legacy lookup. A
+recoverable older layout such as `legacy%project.vim` on Unix migrates on
+restore of `legacy/project`. The script, extra commands, ShaDa and registered
+companions move together. Delete can remove that older layout directly. Pickers
+hide an older layout while its current counterpart exists. Expiry and orphan
+cleanup skip recognized legacy files.
+
+Some old names cannot be recovered automatically. Current percent escapes take
+precedence, including reserved lowercase hex variants. On Windows,
+`one-two.vim` belongs to `one-two`. A drive name such as `C++-src-app.vim`
+might represent either a nested path or a folder containing a dash. AutoSession
+leaves ambiguous fallbacks alone. A custom tag never adopts an untagged legacy
+file.
+
+To recover an older layout, close all writers and back up the whole session
+directory. Inspect the script as text, especially its saved directory and
+buffers. Only restore trusted scripts. Choose a fresh name and print its
+basename with `:lua
+print(require("auto-session.lib").escape_session_name("recovered") .. ".vim")`.
+Check that every destination is free, including neighboring layouts. Move the
+matching `x.vim`, `.vim.shada` and registered companions first, then the `.vim`
+script. Keep the backup until you have verified the restored layout. Use the
+same steps on filesystems without hard links.
 
 
 ATOMIC SAVES                               *auto-session-storage-atomic-saves*

@@ -79,26 +79,28 @@ local function get_current_dir_session_name()
   return cwd
 end
 
----Determines the session name based on current state and parameters
----@param legacy? boolean Whether to use legacy session name format
----@param use_cwd? boolean Whether to force using current working directory (ignoring manually named sessions)
----@return string session_name The determined session name for the given parameters and current state
-local function get_session_name(legacy, use_cwd)
-  -- Unnamed saves follow an active manual session. Directory lookups
-  -- (including restore and delete without a name) explicitly bypass it.
-  if not use_cwd and AutoSession.manually_named_session and vim.v.this_session and vim.v.this_session ~= "" then
-    local session_name = Lib.escaped_session_path_to_session_name(vim.v.this_session)
-    Lib.logger.debug("get_session_name - manually_named_session is true, session_name: " .. session_name)
-    return session_name
+-- Resolve branch and tag once for both filename formats. The old format
+-- has no tag slot. Falling back would adopt an untagged session.
+local function directory_names(dir)
+  local cwd = dir or get_current_dir_session_name()
+  local branch = Config.git_use_branch_name and Lib.get_git_branch_name(dir, Config.git_use_branch_name) or nil
+  local tag = Config.custom_session_tag and Config.custom_session_tag(cwd) or nil
+  local current = Lib.combine_session_name_with_git_and_tag(cwd, branch, tag)
+  if tag then
+    return current
   end
+  return current, Lib.combine_session_name_with_git_and_tag(cwd, branch, nil, true), branch and cwd
+end
 
-  local cwd = get_current_dir_session_name()
-  local git_branch_name = Config.git_use_branch_name and Lib.get_git_branch_name(nil, Config.git_use_branch_name) or nil
-  local custom_tag = Config.custom_session_tag and Config.custom_session_tag(cwd) or nil
-
-  local session_name = Lib.combine_session_name_with_git_and_tag(cwd, git_branch_name, custom_tag, legacy)
-  Lib.logger.debug("get_session_name, session_name: ", session_name)
-  return session_name
+local function get_session_name()
+  if AutoSession.manually_named_session and vim.v.this_session ~= "" then
+    local name, legacy = Lib.session_identity(vim.fn.fnamemodify(vim.v.this_session, ":t"))
+    if not legacy then
+      return name
+    end
+    return nil
+  end
+  return (directory_names())
 end
 
 local function is_enabled()
@@ -258,28 +260,79 @@ local function is_allowed_dir()
   return false
 end
 
----Encode a logical name as a basename, including the .vim extension.
----A missing name always means the directory here. Resolve manual saves first.
----@param session_name? string
----@param legacy? boolean Use the previous filename encoding for lookup
----@return string
-local function get_session_file_name(session_name, legacy)
-  if not session_name or session_name == "" then
-    session_name = get_session_name(legacy, true) -- Use cwd to determine session name
-    Lib.logger.debug("get_session_file_name no session_name, using name: " .. session_name)
+local function get_session_file_name(name)
+  if not name or name == "" then
+    name = directory_names()
+  end
+  return Lib.escape_session_name(name) .. ".vim"
+end
+
+-- All logical lookups share the same precedence. Only an absent exact
+-- entry permits fallback. An unreadable file, link or command slot still
+-- occupies its name. Never treat a modern basename as a legacy alias.
+local function locate(name)
+  local dir = vim.fn.fnamemodify(AutoSession.get_root_dir(), ":p")
+  local legacy, branch_dir = name, nil
+  if not name or name == "" then
+    name, legacy, branch_dir = directory_names()
+  end
+  local file = get_session_file_name(name)
+  local path = dir .. file
+  if Storage.entry(path) then
+    if vim.fn.filereadable(path) == 1 and not Storage.is_command_file(path) then
+      return { path = path, file = file }
+    end
+    return nil
+  end
+  if not legacy then
+    return nil
   end
 
-  local escaped_session_name
-  if legacy then
-    escaped_session_name = Lib.legacy_escape_session_name(session_name)
-  else
-    escaped_session_name = Lib.escape_session_name(session_name)
+  local old = Lib.legacy_escape_session_name(legacy) .. ".vim"
+  if old == file or old:find("/", 1, true) or (vim.fn.has("win32") == 1 and old:find("\\", 1, true)) then
+    return nil
   end
+  local candidate = dir .. old
+  local stat = Storage.entry(candidate)
+  if not stat then
+    return nil
+  end
+  local decoded, is_legacy = Lib.session_identity(old)
+  if vim.fn.has("win32") == 1 then
+    legacy = legacy:gsub("[/\\]", vim.o.shellslash and "/" or "\\")
+  end
+  if not is_legacy or decoded ~= legacy then
+    return nil, "Ambiguous legacy name " .. old .. ". See :help auto-session-storage-older-session-names"
+  end
+  if
+    stat.type ~= "file"
+    or stat.nlink ~= 1
+    or vim.fn.filereadable(candidate) == 0
+    or Storage.is_command_file(candidate)
+  then
+    return nil
+  end
+  if branch_dir then
+    -- A legacy _branch suffix is also a legal directory name. Require the
+    -- saved working directory to agree before claiming a branch layout.
+    local summary = Lib.create_session_summary(candidate)
+    -- Native :mksession abbreviates paths below HOME. Compare both
+    -- literal representations without expanding anything from the script.
+    local short = vim.fn.fnamemodify(branch_dir, ":~")
+    if not summary or (summary.cwd ~= vim.fn.fnameescape(branch_dir) and summary.cwd ~= vim.fn.fnameescape(short)) then
+      return nil, "Cannot verify the legacy branch directory. See :help auto-session-storage-older-session-names"
+    end
+  end
+  return { path = path, file = file, legacy = candidate, version = stat }
+end
 
-  -- Always add extension to session name
-  escaped_session_name = escaped_session_name .. ".vim"
-
-  return escaped_session_name
+local function lookup(name)
+  local ok, result, reason = pcall(locate, name)
+  if not ok then
+    Lib.logger.warn(tostring(result))
+    return nil
+  end
+  return result, reason
 end
 
 local function auto_save_conditions_met()
@@ -316,24 +369,17 @@ end
 ---script can still fail validation when restored.
 ---@return boolean
 function AutoSession.session_exists_for_cwd()
-  local session_file = get_session_file_name(nil)
-  if vim.fn.filereadable(AutoSession.get_root_dir() .. session_file) ~= 0 then
-    return true
-  end
-
-  -- Check legacy sessions
-  session_file = get_session_file_name(nil, true)
-  return vim.fn.filereadable(AutoSession.get_root_dir() .. session_file) ~= 0
+  return lookup(nil) ~= nil
 end
 
--- Only automatic cleanup supplies an expected generation. Explicit deletes
--- take their own snapshot of the file the user selected.
-local function delete_session_file(session_path, session_name, expected)
+-- Automatic cleanup checks the active generation. Legacy deletion checks
+-- the candidate from lookup and also locks the modern destination.
+local function delete_session_file(session_path, session_name, expected, modern)
   local path = vim.fn.fnamemodify(session_path, ":p")
   session_name = session_name or Lib.get_session_display_name(vim.fn.fnamemodify(path, ":t"))
   local ok, deleted = pcall(Storage.delete, path, function()
     AutoSession.run_cmds("pre_delete", session_name)
-  end, expected)
+  end, expected, modern)
   if not ok or not deleted then
     Lib.logger.error("Failed to delete session: " .. (ok and session_name or tostring(deleted)))
     return false
@@ -368,7 +414,10 @@ function AutoSession.auto_save_session()
   local current_session = nil
 
   if AutoSession.manually_named_session and vim.v.this_session ~= "" then
-    current_session = Lib.escaped_session_path_to_session_name(vim.v.this_session)
+    current_session = get_session_name()
+    if not current_session then
+      return false
+    end
     Lib.logger.debug("Using existing session name: " .. current_session)
   end
 
@@ -492,7 +541,7 @@ local function save_extra_cmds(session_path, session_name, publication)
     return true
   end
   -- A hook may have created a neighboring layout since the preflight.
-  local stat = uv.fs_lstat(extra_file)
+  local stat = Storage.entry(extra_file)
   if stat and (stat.type ~= "file" or not Lib.is_extra_commands(extra_file)) then
     return false
   end
@@ -519,6 +568,9 @@ end
 ---@param opts? RestoreOpts
 ---@return boolean restored
 function AutoSession.autosave_and_restore(session_name, opts)
+  if not lookup(session_name) then
+    return false
+  end
   local cwd_session_name = Lib.escaped_session_name_to_session_name(get_session_file_name(nil))
   if cwd_session_name ~= session_name then
     Lib.logger.debug("Autosaving before restoring", { cwd = cwd_session_name, session_name = session_name })
@@ -535,7 +587,9 @@ end
 local function write_to_session_control_json(session_file_name)
   local control_dir = Config.session_lens.session_control.control_dir
   local control_file = Config.session_lens.session_control.control_filename
-  session_file_name = Lib.expand(session_file_name)
+  -- The stored path is already absolute. Expanding it again can substitute
+  -- a literal $VAR or match an unrelated bracket pattern.
+  session_file_name = vim.fn.fnamemodify(session_file_name, ":p")
 
   if not control_dir or not control_file then
     Lib.logger.error("control_dir or control_file are nil", control_dir, control_file)
@@ -707,13 +761,7 @@ function AutoSession.auto_restore_session_at_vim_enter()
     local session_name = normalize_session_path(vim.fn.fnamemodify(launch_argv[1], ":p"))
     Lib.logger.debug("Launched with single directory, using as session_dir: " .. session_name)
 
-    if Config.git_use_branch_name then
-      -- Get the git branch for that directory, no legacy git name support
-      local branch_name = Lib.get_git_branch_name(session_name, Config.git_use_branch_name)
-      local custom_tag = Config.custom_session_tag and Config.custom_session_tag(session_name) or nil
-      session_name = Lib.combine_session_name_with_git_and_tag(session_name, branch_name, custom_tag, false)
-      Lib.logger.debug("git enabled, launch argument with potential git branch: " .. session_name)
-    end
+    session_name = directory_names(session_name)
 
     if AutoSession.auto_restore_session(session_name, true) then
       return true
@@ -774,12 +822,13 @@ end
 local function save(ctx, opts)
   local dir = Lib.validate_root_dir(AutoSession.get_root_dir())
   if not ctx.name or ctx.name == "" then
-    ctx.name = get_session_name()
+    ctx.name = assert(get_session_name(), "Unknown active session filename")
   end
   local name = ctx.name
   local filename = get_session_file_name(name)
   local path = vim.fn.fnamemodify(dir .. filename, ":p")
   ctx.path = path
+  Storage.check_spelling(path) -- Reject aliases before running UI hooks.
   assert(not Storage.conflicting_layout(path), "Session name conflicts with an extra-command file: " .. path)
   local options = type(Config.atomic_save) == "table" and Config.atomic_save or {}
   if Config.atomic_save then
@@ -805,6 +854,7 @@ local function save(ctx, opts)
       if publication then
         require("auto-session.atomic").companion(publication, path .. ".shada", write)
       else
+        Storage.entry(path .. ".shada")
         write(path .. ".shada")
       end
     end
@@ -826,6 +876,7 @@ local function save(ctx, opts)
       error(err, 0)
     end
   else
+    Storage.entry(path)
     -- Direct saves retain the original argument-list behavior.
     vim.cmd("%argdelete")
     vim.cmd("mks! " .. Lib.escape_string_for_vim(path))
@@ -894,6 +945,8 @@ end
 ---@field is_autorestore? boolean Honor pre_restore vetoes for automatic restores
 ---@field is_startup_autorestore? boolean Skip LSP shutdown during startup
 
+local restore_file
+
 ---Load the given logical name or the current directory. A legacy match
 ---can be renamed before restore_session_file sources the script.
 ---@param session_name? string
@@ -903,45 +956,17 @@ function AutoSession.restore_session(session_name, opts)
   if AutoSession.restore_in_progress then
     return false
   end
-  local session_dir = AutoSession.get_root_dir()
-  Lib.logger.debug("restore_session start", { session_dir, session_name })
-  opts = opts or {}
-  -- Canonicalize and create session_dir if needed
-  session_dir = Lib.validate_root_dir(session_dir)
-  Lib.logger.debug("restore_session validated session_dir: ", session_dir)
-
-  local escaped_session_name = get_session_file_name(session_name)
-
-  Lib.logger.debug("restore_session escaped session name: " .. escaped_session_name)
-
-  local session_path = session_dir .. escaped_session_name
-
-  if vim.fn.filereadable(session_path) ~= 1 then
-    Lib.logger.debug("restore_session session does not exist: " .. session_path)
-
-    -- The old Windows format used dashes for path separators. A literal
-    -- dash in a legacy name makes the original path ambiguous.
-    local legacy_escaped_session_name = get_session_file_name(session_name, true)
-    local legacy_session_path = session_dir .. legacy_escaped_session_name
-
-    if vim.fn.filereadable(legacy_session_path) ~= 1 then
-      if opts.show_message == nil or opts.show_message then
-        vim.notify("Could not restore session: " .. Lib.get_session_display_name(escaped_session_name))
-      end
-      return false
+  local target, reason = lookup(session_name)
+  if not target then
+    if not opts or opts.show_message ~= false then
+      vim.notify(reason or "Could not restore session: " .. (session_name or get_current_dir_session_name()))
     end
-
-    local ok, err = pcall(Storage.migrate, legacy_session_path, session_path)
-    if not ok then
-      Lib.logger.error("Cannot migrate session " .. legacy_session_path .. ": " .. tostring(err))
-      return false
-    end
+    return false
   end
-
   local previous = AutoSession.manually_named_session
   AutoSession.manually_named_session = Config.single_session_mode
-    or (session_name ~= nil and escaped_session_name ~= get_session_file_name(nil))
-  local restored = AutoSession.restore_session_file(session_path, opts)
+    or (session_name ~= nil and target.file ~= get_session_file_name(nil))
+  local restored = restore_file(target.path, opts, target)
   if not restored then
     AutoSession.manually_named_session = previous
   end
@@ -988,6 +1013,7 @@ end
 -- Recheck around user code instead of holding a filesystem lock through
 -- arbitrary callbacks. Neovim also sources the adjacent x.vim automatically.
 local function restore_guard(path)
+  Storage.check_spelling(path)
   local version = assert(uv.fs_stat(path))
   local extra = vim.endswith(path, ".vim") and Storage.extra_path(path) or nil
   local commands = extra and Storage.entry(extra)
@@ -1018,7 +1044,12 @@ end
 -- handler raises. Before teardown a veto leaves the old workspace usable.
 local function load_layout(ctx, opts)
   local path = ctx.path
-  local version, check = restore_guard(path)
+  local target = ctx.target
+  local migrate
+  if target and target.legacy then
+    migrate = Storage.prepare_migration(target.legacy, path, target.version)
+  end
+  local version, check = restore_guard(migrate and target.legacy or path)
   check(true)
   local results = AutoSession.run_cmds("pre_restore", ctx.name) or {}
   if opts.is_autorestore and vim.tbl_contains(results, false) then
@@ -1026,6 +1057,11 @@ local function load_layout(ctx, opts)
     return false
   end
 
+  if migrate then
+    check(true)
+    migrate()
+    version, check = restore_guard(path)
+  end
   if not opts.is_startup_autorestore and Config.lsp_stop_on_restore then
     check()
     stop_language_servers()
@@ -1076,15 +1112,12 @@ local function load_layout(ctx, opts)
   return true
 end
 
----Restores a session from a specific file
----@param session_path string The session file to load
----@param opts? RestoreOpts|nil restore options
----@return boolean Was a session restored
-function AutoSession.restore_session_file(session_path, opts)
+restore_file = function(session_path, opts, target)
   if AutoSession.restore_in_progress then
     return false
   end
   local ctx = {
+    target = target,
     path = vim.fn.fnamemodify(session_path, ":p"),
     name = Lib.get_session_display_name(vim.fn.fnamemodify(session_path, ":t")),
   }
@@ -1118,40 +1151,28 @@ function AutoSession.restore_session_file(session_path, opts)
   return true
 end
 
+---Restores a session from a specific file
+---@param session_path string The session file to load
+---@param opts? RestoreOpts|nil restore options
+---@return boolean Was a session restored
+function AutoSession.restore_session_file(session_path, opts)
+  return restore_file(session_path, opts)
+end
+
 ---Delete the named or current-directory session, including legacy filenames.
 ---@param session_name? string
 ---@return boolean deleted Whether the primary script was removed
 function AutoSession.delete_session(session_name)
-  local session_dir = AutoSession.get_root_dir()
-  Lib.logger.debug("delete_session start", { session_dir, session_name })
-
-  -- Canonicalize and create session_dir if needed
-  session_dir = Lib.validate_root_dir(session_dir)
-  Lib.logger.debug("delete_session validated session_dir ", session_dir)
-
-  local escaped_session_name = get_session_file_name(session_name)
-
-  Lib.logger.debug("delete_session escaped session name: " .. escaped_session_name)
-
-  local session_path = session_dir .. escaped_session_name
-
-  if vim.fn.filereadable(session_path) ~= 1 then
-    Lib.logger.debug("delete_session session does not exist: " .. session_path)
-
-    -- Check for a legacy session to delete
-    local legacy_escaped_session_name = get_session_file_name(session_name, true)
-    local legacy_session_path = session_dir .. legacy_escaped_session_name
-
-    if vim.fn.filereadable(legacy_session_path) ~= 1 then
-      vim.notify("Session does not exist: " .. Lib.get_session_display_name(escaped_session_name))
-      return false
-    end
-    Lib.logger.debug("delete_session using legacy session: " .. legacy_escaped_session_name)
-    session_path = legacy_session_path
+  local target, reason = lookup(session_name)
+  if not target then
+    vim.notify(reason or "Session does not exist: " .. (session_name or get_current_dir_session_name()))
+    return false
   end
-
-  -- session_name could be nil, so get name from escaped_session_name
-  return AutoSession.delete_session_file(session_path, Lib.get_session_display_name(escaped_session_name))
+  local display = Lib.get_session_display_name(target.file)
+  if target.legacy then
+    return delete_session_file(target.legacy, display, target.version, target.path)
+  end
+  return AutoSession.delete_session_file(target.path, display)
 end
 
 ---Delete a session file and its unchanged companions.
