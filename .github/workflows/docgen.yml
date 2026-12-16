@@ -1,41 +1,45 @@
 name: docs
 
-on: [push]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  docs:
-    runs-on: ubuntu-latest
-    name: panvimdoc
+  verify:
+    name: Style and generated documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-
-      - name: setup neovim
-        uses: rhysd/action-setup-vim@v1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: JohnnyMorganz/stylua-action@76fd70c03e6340ceaf673366712db9b20560b402 # v5
+        with:
+          token: ${{ github.token }}
+          version: v2.6.0
+          args: --check lua scripts tests
+      - uses: rhysd/action-setup-vim@6bdd3f21930f4d3603cae241f2addd0df566dad8 # v1
         with:
           neovim: true
           version: v0.12.0
-
-      - name: Update README with config sections
-        run: nvim --clean --headless -l scripts/update_readme.lua
-
-      - name: Create /doc
-        run: mkdir -p doc
-      - name: panvimdoc
-        uses: kdheepak/panvimdoc@main
+      - name: Install Pandoc
+        run: sudo apt-get update && sudo apt-get install -y pandoc
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          vimdoc: ${{ github.event.repository.name }}
-          version: "Neovim 0.12+"
-          nodate: true
-          demojify: true
-          treesitter: true
-          shiftheadinglevelby: -1
-
-      - name: Strip trailing whitespace from generated help
-        run: sed -i 's/[[:space:]]*$//' doc/auto-session.txt
-
-      - name: Commit
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          branch: ${{ github.head_ref }}
-          commit_message: "chore(docs): auto-generate docs"
-          file_pattern: "doc/*.txt README.md"
+          repository: kdheepak/panvimdoc
+          ref: 3ff7d8a4c9f0e09719ae3f2d2831f9f3e964680c
+          path: .test/panvimdoc
+          persist-credentials: false
+      - name: Check generated configuration and help
+        run: |
+          make docs
+          git diff --exit-code -- README.md doc/auto-session.txt
