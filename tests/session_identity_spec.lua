@@ -115,7 +115,8 @@ describe("Literal session identity", function()
     assert.equals(0, before_hooks)
     for _, name in ipairs(names) do
       assert.True(session.restore_session(name), name)
-      assert.equals(vim.fn.fnamemodify(path(name), ":p"), vim.v.this_session)
+      -- A sourced Windows script uses backslashes even with 'shellslash'.
+      assert.equals(vim.fs.normalize(path(name)), vim.fs.normalize(vim.v.this_session))
     end
     assert.True(session.delete_session("one%20two"))
     assert.equals(1, vim.fn.filereadable(path("one two")))
@@ -213,6 +214,20 @@ describe("Literal session identity", function()
   end)
 
   if vim.fn.has("win32") == 0 then
+    it("does not claim a directory ending in a legacy branch suffix", function()
+      config.git_use_branch_name = function()
+        return "main"
+      end
+      local directory = vim.fn.getcwd() .. "_main"
+      local old = root .. lib.legacy_escape_session_name(directory) .. ".vim"
+      vim.fn.writefile({ "let SessionLoad = 1", "cd " .. vim.fn.fnameescape(directory), "unlet SessionLoad" }, old)
+      local before = snapshot()
+      assert.False(session.session_exists_for_cwd())
+      assert.False(session.restore_session())
+      assert.False(session.delete_session())
+      assert.same(before, snapshot())
+    end)
+
     it("keeps the legacy layout and active session when an automatic restore is vetoed", function()
       assert.True(session.save_session("active"))
       assert(uv.fs_copyfile(path("active"), root .. "legacy%project.vim"))

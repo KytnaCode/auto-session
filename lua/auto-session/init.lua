@@ -316,8 +316,11 @@ local function locate(name)
     -- A legacy _branch suffix is also a legal directory name. Require the
     -- saved working directory to agree before claiming a branch layout.
     local summary = Lib.create_session_summary(candidate)
-    if not summary or summary.cwd ~= vim.fn.fnameescape(branch_dir) then
-      return nil
+    -- Native :mksession abbreviates paths below HOME. Compare both
+    -- literal representations without expanding anything from the script.
+    local short = vim.fn.fnamemodify(branch_dir, ":~")
+    if not summary or (summary.cwd ~= vim.fn.fnameescape(branch_dir) and summary.cwd ~= vim.fn.fnameescape(short)) then
+      return nil, "Cannot verify the legacy branch directory. See :help auto-session-storage-older-session-names"
     end
   end
   return { path = path, file = file, legacy = candidate, version = stat }
