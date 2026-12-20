@@ -267,11 +267,60 @@ function Lib.expand(file_or_dir)
   return vim.fn.expand(file_or_dir, true)
 end
 
+-- Neovim cannot close the final window (E444). Leaving a named nofile
+-- buffer there serializes a phantom panel. Hiding it alone can still write
+-- its name via :badd or :balt, so unlist it and preserve the alternate file.
+local function park_panel(win, buf)
+  local api = vim.api
+  local listed, hidden = vim.bo[buf].buflisted, vim.bo[buf].bufhidden
+  local view, blank, tick
+  local function recover()
+    if api.nvim_buf_is_valid(buf) then
+      vim.bo[buf].bufhidden = hidden
+      vim.bo[buf].buflisted = listed
+    end
+    -- Hooks can replace the window or start editing the temporary buffer.
+    -- Never switch away from their work or wipe a buffer they adopted.
+    if
+      not blank
+      or not api.nvim_buf_is_valid(blank)
+      or api.nvim_buf_get_changedtick(blank) ~= tick
+      or vim.bo[blank].modified
+      or api.nvim_buf_get_name(blank) ~= ""
+    then
+      return
+    end
+    if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == blank and api.nvim_buf_is_loaded(buf) then
+      api.nvim_win_call(win, function()
+        vim.cmd("noautocmd keepalt buffer " .. buf)
+        vim.fn.winrestview(view)
+      end)
+    end
+    if api.nvim_buf_is_valid(blank) and #vim.fn.win_findbuf(blank) == 0 then
+      vim.cmd("noautocmd bwipeout " .. blank)
+    end
+  end
+  local ok, err = pcall(api.nvim_win_call, win, function()
+    view = vim.fn.winsaveview()
+    vim.cmd("noautocmd setlocal bufhidden=hide nobuflisted")
+    vim.cmd("noautocmd keepalt enew")
+    blank = api.nvim_get_current_buf()
+    tick = api.nvim_buf_get_changedtick(blank)
+  end)
+  if not ok then
+    recover()
+    error(err, 0)
+  end
+  return recover
+end
+
 ---Close unsupported windows across all tabs before automatic saves.
 ---Type exemptions apply first. A callback can then distinguish individual
 ---panes with otherwise identical buffer options.
 ---@param opts? boolean|AutoSession.CloseUnsupportedWindowsOpts
+---@return function? recover Restore a temporarily hidden final panel after the save attempt
 function Lib.close_unsupported_windows(opts)
+  local last_win, last_buf
   local policy = type(opts) == "table" and opts or {}
   local api = vim.api
   local function should_close(win, buf)
@@ -296,11 +345,23 @@ function Lib.close_unsupported_windows(opts)
         and not vim.bo[buf].modified
       then
         local ok, err = pcall(api.nvim_win_close, win, false)
-        if not ok then
+        if not ok and tostring(err):find("E444:", 1, true) then
+          last_win, last_buf = win, buf
+        elseif not ok then
           Lib.logger.debug("Could not close unsupported window: " .. tostring(err))
         end
       end
     end
+  end
+  if
+    last_win
+    and api.nvim_win_is_valid(last_win)
+    and api.nvim_win_get_buf(last_win) == last_buf
+    and not vim.bo[last_buf].modified
+    and vim.bo[last_buf].buftype == "nofile"
+    and api.nvim_buf_get_name(last_buf) ~= ""
+  then
+    return park_panel(last_win, last_buf)
   end
 end
 

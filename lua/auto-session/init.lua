@@ -767,14 +767,15 @@ end
 ---@field is_autosave? boolean Honor pre_save vetoes for automatic saves
 
 -- Hook errors abort the save. A false result only vetoes automatic work.
-local function prepare_save(name, automatic)
+local function prepare_save(ctx)
+  local name, automatic = ctx.name, ctx.is_autosave
   if automatic then
     local results = AutoSession.run_cmds("pre_autosave", name, true)
     if vim.tbl_contains(results or {}, false) then
       return false
     end
     if Config.close_unsupported_windows then
-      Lib.close_unsupported_windows(Config.close_unsupported_windows)
+      ctx.recover_panel = Lib.close_unsupported_windows(Config.close_unsupported_windows)
     end
   end
   Lib.close_ignored_filetypes(Config.close_filetypes_on_save)
@@ -801,7 +802,7 @@ local function save(ctx, opts)
     require("auto-session.atomic").check_destination(path, options)
   end
   local manual = Config.single_session_mode or filename ~= get_session_file_name(nil)
-  if not prepare_save(name, ctx.is_autosave) then
+  if not prepare_save(ctx) then
     return false
   end
 
@@ -878,6 +879,13 @@ function AutoSession.save_session(session_name, opts)
   local previous, manual = vim.v.this_session, AutoSession.manually_named_session
   local ctx = { name = session_name, is_autosave = opts.is_autosave == true, published = false }
   local ok, result = pcall(save, ctx, opts)
+  if ctx.recover_panel then
+    local recovered, err = pcall(ctx.recover_panel)
+    ctx.recover_panel = nil
+    if not recovered then
+      Lib.logger.error("Could not restore panel: " .. tostring(err))
+    end
+  end
   if not ok or not result then
     if not ctx.published then
       AutoSession.manually_named_session = manual
