@@ -35,18 +35,11 @@ local function extension_search_session(custom_opts)
   local telescope_finders = require("telescope.finders")
   local telescope_conf = require("telescope.config").values
 
-  -- use custom_opts if specified and non-empty. Otherwise use the config
-  if not custom_opts or vim.tbl_isempty(custom_opts) then
-    custom_opts = Config.session_lens
-  end
-  custom_opts = custom_opts or {}
-
-  if not custom_opts.picker_opts then
-    -- If there are no picker options, default to previewer off
-    custom_opts.picker_opts = { previewer = false }
-  elseif custom_opts.picker_opts.previewer == nil then
-    -- If there are picker options but previewer wasn't explicitly set on,
-    -- default it to off
+  -- Themes mutate nested tables. Never change the caller's settings
+  -- or let one invocation change the next picker's defaults.
+  custom_opts = vim.deepcopy(custom_opts and not vim.tbl_isempty(custom_opts) and custom_opts or Config.session_lens)
+  custom_opts.picker_opts = custom_opts.picker_opts or {}
+  if custom_opts.picker_opts.previewer == nil then
     custom_opts.picker_opts.previewer = false
   end
 
@@ -66,7 +59,7 @@ local function extension_search_session(custom_opts)
     theme_opts = telescope_themes.get_dropdown(custom_opts.picker_opts)
   end
 
-  if theme_opts.path_display then
+  if type(theme_opts.path_display) == "table" then
     -- If there's a path_display setting, we have to force path_display.absolute = true here,
     -- otherwise the session for the cwd will be displayed as just a dot
     theme_opts.path_display.absolute = true

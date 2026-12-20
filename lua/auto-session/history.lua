@@ -2,7 +2,6 @@
 -- A damaged history file must never turn a successful restore into an error.
 local Lib = require("auto-session.lib")
 local Storage = require("auto-session.storage")
-local uv = vim.uv
 local M = {}
 
 local function location(options)
@@ -22,13 +21,8 @@ local function load(path)
   if not version then
     return {}
   end
-  assert(version.type == "file" and version.nlink == 1 and version.size <= 1024 * 1024, "Unsafe history file")
-  local flags = bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0, uv.constants.O_NOFOLLOW or 0)
-  local fd = assert(uv.fs_open(path, flags, 0))
-  local same = Storage.same_version(version, uv.fs_fstat(fd))
-  local data = same and uv.fs_read(fd, version.size, 0)
-  uv.fs_close(fd)
-  assert(data and #data == version.size, "Cannot read picker history")
+  assert(version.nlink == 1, "Unsafe history file")
+  local data = assert(Storage.read_regular(path, version, 1024 * 1024), "Cannot read picker history")
   local result = vim.json.decode(data)
   assert(type(result) == "table" and not vim.islist(result), "Invalid picker history")
   for key, value in pairs(result) do

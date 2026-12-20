@@ -1,5 +1,4 @@
 local AutoSession = require("auto-session")
-local Lib = require("auto-session.lib")
 local Config = require("auto-session.config")
 
 local M = {}
@@ -78,21 +77,19 @@ function M.check()
 
   check_config()
 
-  health.start("Current Config")
+  -- Health output is frequently pasted into public bug reports. Paths,
+  -- hook bodies and plugin-specific options can contain private data.
+  local keys = vim.tbl_keys(Config.options_without_defaults)
+  table.sort(keys)
   if Config.has_old_config then
-    health.info(
-      "You have old config names. You can update your config to:\n"
-        .. vim.inspect(Config.options_without_defaults)
-        .. "\n\nYou can also remove any vim global config settings"
-    )
-  else
-    health.info("\n" .. vim.inspect(Config.options_without_defaults))
+    health.warn("Legacy settings were translated. Use the option names in :help auto-session.")
   end
-
-  health.start("General Info")
-  health.info("Session directory: " .. AutoSession.get_root_dir())
-  health.info("Current session: " .. Lib.current_session_name())
-  health.info("Current session file: " .. vim.v.this_session)
+  health.info("Explicit options: " .. (#keys > 0 and table.concat(keys, ", ") or "none"))
+  health.info("Session writer: " .. (Config.atomic_save and "atomic" or "direct"))
+  health.info(
+    "Active layout: "
+      .. (vim.v.this_session == "" and "none" or AutoSession.manually_named_session and "named" or "directory")
+  )
   health.info("Selected picker: " .. require("auto-session.pickers").picker_name)
 end
 

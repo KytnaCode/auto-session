@@ -117,7 +117,7 @@ local function legacy_win32_escaped_dir(dir)
   if not vim.o.shellslash then
     dir = dir:gsub("\\", "-")
   end
-  -- need to escape forward slash as well for windows, see issue #202
+  -- Windows accepts both separators even with shellslash disabled.
   dir = dir:gsub("/", "-")
 
   return dir
@@ -602,8 +602,8 @@ function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
 
   local failed = false
   local results = {}
-  for _, cmd in ipairs(cmds) do
-    Lib.logger.debug(string.format("Running %s command: %s", hook_name, cmd))
+  for index, cmd in ipairs(cmds) do
+    Lib.logger.debug("Running hook", hook_name, index)
     local success, result
 
     if type(cmd) == "function" then
@@ -618,7 +618,7 @@ function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
         error(string.format("%s hook failed: %s", hook_name, result), 0)
       end
       failed = true
-      Lib.logger.error(string.format("Error running %s. error: %s", cmd, result))
+      Lib.logger.error(string.format("%s hook %d failed: %s", hook_name, index, result))
     else
       table.insert(results, result)
     end
@@ -627,8 +627,7 @@ function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
 end
 
 ---Split any strings on newlines and add each one to the output table
----Also flatten any embedded tables and and their values into the root table
----(non recursive so only one level deep)
+---Flatten one level of command lists.
 ---@param input table|nil
 ---@return table The flattened table
 function Lib.flatten_table_and_split_strings(input)
@@ -639,7 +638,6 @@ function Lib.flatten_table_and_split_strings(input)
   end
 
   local function add_value_to_output(value)
-    Lib.logger.debug("value: ", value)
     if value == nil then
       return
     end
@@ -1017,16 +1015,31 @@ function Lib.conditional_buffer_wipeout(should_preserve_buffer)
   end
 end
 
+-- A picker can visit many rows while a key is held. Never read an
+-- arbitrary working file in full or send binary contents to the preview.
+local max_session_bytes = 8 * 1024 * 1024
+local max_preview_bytes = 1024 * 1024
+local function preview_text(path, limit)
+  local text = require("auto-session.storage").read_regular(path, uv.fs_stat(path), limit)
+  if text and not text:find("%z") then
+    return (text:gsub("\r?\n$", ""))
+  end
+end
+
+function Lib.can_preview_file(path)
+  local entry = uv.fs_stat(path)
+  return entry and entry.type == "file" and entry.size <= max_preview_bytes
+end
+
 ---Parse a session file and generate a summary table, including a
 ---list of open buffers
 ---@param session_path string Path to the session file
 ---@return table|nil Summary containing tabs, windows, buffers, and cwd
 function Lib.create_session_summary(session_path)
-  if vim.fn.filereadable(session_path) ~= 1 then
+  local text = preview_text(session_path, max_session_bytes)
+  if not text then
     return nil
   end
-
-  local lines = vim.fn.readfile(session_path)
   local summary = {
     buffers = {},
     current_buffer = nil,
@@ -1041,7 +1054,7 @@ function Lib.create_session_summary(session_path)
 
   local current_tab_idx = 1
 
-  for _, line in ipairs(lines) do
+  for line in vim.gsplit(text, "\r?\n") do
     local line_num, buffer_path = line:match("^badd%s+%+(%d+)%s+(.+)$")
     if not line_num then
       buffer_path = line:match("^badd%s+(.+)$")
@@ -1273,11 +1286,12 @@ function Lib.get_session_preview(session_path, previewer)
 
     local file_name = Lib.resolve_filename_path(summary.current_buffer, summary.cwd)
 
-    if vim.fn.filereadable(file_name) ~= 1 then
-      return { "Active buffer file not found: " .. summary.current_buffer }, nil
+    local text = preview_text(file_name, max_preview_bytes)
+    if not text then
+      return { "Active file unavailable, binary or larger than 1 MiB" }, nil
     end
 
-    local lines = vim.fn.readfile(file_name)
+    local lines = vim.split(text, "\r?\n")
     local ft = vim.filetype.match({ filename = file_name })
     local filetype = ft or ""
 
@@ -1287,7 +1301,11 @@ function Lib.get_session_preview(session_path, previewer)
   if type(previewer) == "function" then
     local session_name = Lib.escaped_session_path_to_session_name(session_path)
     local session_filename = vim.fn.fnamemodify(session_path, ":t")
-    local session_lines = vim.fn.readfile(session_path)
+    local text = preview_text(session_path, max_session_bytes)
+    if not text then
+      return nil, nil
+    end
+    local session_lines = vim.split(text, "\r?\n")
     local lines, filetype = previewer(session_name, session_filename, session_lines)
     return lines, filetype
   end

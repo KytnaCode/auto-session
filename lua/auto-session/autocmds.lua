@@ -58,7 +58,7 @@ local function setup_dirchanged_autocmds()
       AutoSession.auto_save_session()
       AutoSession.run_cmds("pre_cwd_changed")
 
-      -- Clear the current session, fixes #399
+      -- A later save in the new directory must not follow an old manual name.
       vim.v.this_session = ""
     end,
     pattern = "global",

@@ -67,6 +67,25 @@ function M.same_version(a, b)
     and a.ctime.nsec == b.ctime.nsec
 end
 
+-- Read only the generation we inspected. Avoid opening devices and
+-- pipes, including a FIFO substituted between stat and open.
+function M.read_regular(path, version, limit)
+  if not version or version.type ~= "file" or version.size > limit then
+    return nil
+  end
+  local flags = bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0)
+  local fd = uv.fs_open(path, flags, 0)
+  if not fd then
+    return nil
+  end
+  local same = M.same_version(version, uv.fs_fstat(fd))
+  local data = same and uv.fs_read(fd, version.size, 0)
+  uv.fs_close(fd)
+  if data and #data == version.size then
+    return data
+  end
+end
+
 -- Neovim automatically sources <stem>x.vim after <stem>.vim. A second
 -- layout in that slot would overwrite the first layout during restore.
 function M.extra_path(path)

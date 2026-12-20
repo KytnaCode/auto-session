@@ -59,7 +59,7 @@ function AutoSession.setup(config)
   require("auto-session.autocmds").setup_autocmds()
 
   launch_argv = vim.fn.argv()
-  Lib.logger.debug("Saving argv at setup: " .. vim.inspect(launch_argv))
+  Lib.logger.debug("Launch argument count", #launch_argv)
 end
 
 local function normalize_session_path(path)
@@ -139,8 +139,6 @@ local function enabled_for_command_line_argv(is_save)
   end
 
   local argc = #launch_argv
-
-  Lib.logger.debug("enabled_for_command_line_argv, launch_argv: " .. vim.inspect(launch_argv))
 
   if argc == 0 then
     -- Launched with no args, saving is enabled
@@ -405,16 +403,17 @@ end
 
 ---Apply filters, creation policy and empty-session cleanup before saving.
 ---@return boolean saved False also covers skipped saves and empty-session deletion.
-function AutoSession.auto_save_session()
+---@param outgoing? string Captured directory key when HEAD has already changed
+function AutoSession.auto_save_session(outgoing)
   if saving or checking_policy or AutoSession.restore_in_progress or not auto_save_conditions_met() then
     Lib.logger.debug("Auto save conditions not met")
     return false
   end
 
-  -- If there's a manually named session, use that on exit instead of one named for cwd
-  local current_session = nil
-
-  if AutoSession.manually_named_session and vim.v.this_session ~= "" then
+  -- A branch transition supplies its old key without rewriting the active
+  -- identity. Normal exit saves follow the active manual name.
+  local current_session = outgoing
+  if not current_session and AutoSession.manually_named_session and vim.v.this_session ~= "" then
     current_session = get_session_name()
     if not current_session then
       return false

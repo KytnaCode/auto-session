@@ -113,6 +113,9 @@ local function open_session_picker()
 
       local file_name = Lib.resolve_filename_path(summary.current_buffer, summary.cwd)
 
+      if not Lib.can_preview_file(file_name) then
+        return nil
+      end
       ---@diagnostic disable-next-line: undefined-field
       return fzf_path.entry_to_file(file_name, self.opts)
     end
