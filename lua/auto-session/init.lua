@@ -20,6 +20,7 @@ local checking_policy = false
 -- Remember the generation we actually published or opened, never a fresh
 -- stat taken at exit when a different editor may already own the path.
 local owned
+local validated_root
 local function remember(path, version)
   owned = version and { path = path, version = version } or nil
 end
@@ -38,7 +39,7 @@ function AutoSession.setup(config)
 
   Config.setup(config)
   owned = nil
-  Lib.logger.debug("Config at start of setup", tostring(Config))
+  validated_root = nil
   Config.check(Lib.logger)
 
   -- Validate the root dir here so it's always set up correctly
@@ -467,10 +468,10 @@ function AutoSession.get_root_dir(with_trailing_separator)
     with_trailing_separator = true
   end
 
-  if not AutoSession.validated then
+  if not validated_root or Config.root_dir ~= validated_root then
     Config.root_dir = Lib.validate_root_dir(Config.root_dir)
     Lib.logger.debug("Root dir set to: " .. Config.root_dir)
-    AutoSession.validated = true
+    validated_root = Config.root_dir
   end
 
   if with_trailing_separator then
@@ -571,7 +572,7 @@ function AutoSession.autosave_and_restore(session_name, opts)
   if not lookup(session_name) then
     return false
   end
-  local cwd_session_name = Lib.escaped_session_name_to_session_name(get_session_file_name(nil))
+  local cwd_session_name = directory_names()
   if cwd_session_name ~= session_name then
     Lib.logger.debug("Autosaving before restoring", { cwd = cwd_session_name, session_name = session_name })
     AutoSession.auto_save_session()
@@ -580,51 +581,6 @@ function AutoSession.autosave_and_restore(session_name, opts)
   end
 
   return AutoSession.restore_session(session_name, opts)
-end
-
--- Picker history records successful restores. Saving alone must not rotate
--- the alternate session, even when autosave runs during a picker switch.
-local function write_to_session_control_json(session_file_name)
-  local control_dir = Config.session_lens.session_control.control_dir
-  local control_file = Config.session_lens.session_control.control_filename
-  -- The stored path is already absolute. Expanding it again can substitute
-  -- a literal $VAR or match an unrelated bracket pattern.
-  session_file_name = vim.fn.fnamemodify(session_file_name, ":p")
-
-  if not control_dir or not control_file then
-    Lib.logger.error("control_dir or control_file are nil", control_dir, control_file)
-    return
-  end
-
-  -- expand the path
-  control_dir = vim.fn.expand(control_dir)
-  Lib.init_dir(control_dir)
-
-  -- Get the full path
-  local session_control_file_path = control_dir .. control_file
-
-  -- Load existing data, if it exists
-  local session_control = Lib.load_session_control_file(session_control_file_path)
-  Lib.logger.debug("Loaded session control data: ", session_control)
-
-  -- If there's existing data
-  if session_control.current then
-    if session_control.current == session_file_name then
-      Lib.logger.debug(
-        "Not writing to session control file, current is same as session_file_name: " .. session_file_name
-      )
-      return
-    end
-    session_control.alternate = session_control.current
-  end
-
-  session_control.current = session_file_name
-
-  Lib.logger.debug("Saving session control", session_control)
-
-  local json_to_save = vim.json.encode(session_control)
-
-  vim.fn.writefile({ json_to_save }, session_control_file_path)
 end
 
 ---Apply automatic restore policy. Startup owns the no_restore notification
@@ -820,7 +776,8 @@ local function prepare_save(name, automatic)
 end
 
 local function save(ctx, opts)
-  local dir = Lib.validate_root_dir(AutoSession.get_root_dir())
+  local dir = AutoSession.get_root_dir()
+  Lib.init_dir(dir) -- Recreate a removed root without re-expanding the validated path.
   if not ctx.name or ctx.name == "" then
     ctx.name = assert(get_session_name(), "Unknown active session filename")
   end
@@ -1147,7 +1104,7 @@ restore_file = function(session_path, opts, target)
     vim.notify("Restored session: " .. ctx.name)
   end
   AutoSession.run_cmds("post_restore", ctx.name)
-  write_to_session_control_json(ctx.path)
+  require("auto-session.history").record(Config.session_lens.session_control, ctx.path)
   return true
 end
 

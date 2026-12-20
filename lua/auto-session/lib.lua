@@ -37,34 +37,25 @@ function Lib.is_empty_table(t)
   return next(t) == nil
 end
 
----Expand and create the session directory. Callers append encoded basenames
----directly, so the returned path must include its trailing separator.
----@param root_dir string The session root directory
----@return string The validated session root directory with a trailing path separator
-function Lib.validate_root_dir(root_dir)
-  root_dir = Lib.ensure_trailing_separator(Lib.expand(root_dir))
-
-  if vim.fn.isdirectory(root_dir) == Lib._VIM_FALSE then
-    vim.fn.mkdir(root_dir, "p")
-
-    -- Check the result on disk. mkdir itself may raise on a permission error.
-    if vim.fn.isdirectory(Lib.expand(root_dir)) == Lib._VIM_FALSE then
-      local fallback = vim.fn.stdpath("data") .. "/sessions/"
-      vim.cmd(
-        "echoerr 'Invalid auto_session_root_dir. "
-          .. "Path does not exist or is not a directory. "
-          .. string.format("Defaulting to %s.", fallback)
-      )
-      return fallback
-    end
-  end
-  return root_dir
+-- Storage paths support ~ and $VARS, but are never globs. In particular,
+-- expand("project[1]") could silently choose the adjacent project1 directory.
+function Lib.storage_dir(dir)
+  assert(type(dir) == "string" and dir ~= "", "Expected a nonempty storage directory")
+  local expanded = dir:gsub("%$([%w_]+)", uv.os_getenv)
+  return Lib.ensure_trailing_separator(vim.fn.fnamemodify(vim.fs.abspath(expanded), ":p"))
 end
 
 function Lib.init_dir(dir)
-  if vim.fn.isdirectory(Lib.expand(dir)) == Lib._VIM_FALSE then
-    vim.fn.mkdir(dir, "p")
+  if vim.fn.isdirectory(dir) == 0 then
+    vim.fn.mkdir(dir, "p", 448)
+    assert(vim.fn.isdirectory(dir) == 1, "Cannot create AutoSession directory: " .. dir)
   end
+end
+
+function Lib.validate_root_dir(root_dir)
+  local dir = Lib.storage_dir(root_dir)
+  Lib.init_dir(dir)
+  return dir
 end
 
 ---Returns a string that's guaranteed to end in a path separator
@@ -467,27 +458,9 @@ function Lib.is_session_file(session_path)
   return session_stat(session_path) ~= nil
 end
 
----Decodes the contents of session_control_file_path as a JSON object and returns it.
----Returns an empty table if the file doesn't exist or if the contents couldn't be decoded
----@param session_control_file_path string
----@return table Contents of the decoded JSON file, or an empty table
-function Lib.load_session_control_file(session_control_file_path)
-  -- No file, return empty table
-  if vim.fn.filereadable(session_control_file_path) ~= 1 then
-    return {}
-  end
-
-  local file_lines = vim.fn.readfile(session_control_file_path)
-  local content = table.concat(file_lines, " ")
-
-  local success, json = pcall(vim.json.decode, content)
-
-  -- Failed to decode, return an empty table
-  if not success or not json then
-    return {}
-  end
-
-  return json --[[@as table]]
+---Read picker metadata. Retain the empty-table result for missing or invalid files.
+function Lib.load_session_control_file(path)
+  return require("auto-session.history").load(path)
 end
 
 -- A picker restores by logical name but deletes by path. Hide a shadowed
@@ -793,32 +766,8 @@ end
 ---@param session_control_conf SessionControl
 ---@return string|nil name Decoded name for autosave_and_restore
 function Lib.get_alternate_session_name(session_control_conf)
-  if not session_control_conf then
-    Lib.logger.error("No session_control in config!")
-    return nil
-  end
-
-  local filepath = vim.fn.expand(session_control_conf.control_dir) .. session_control_conf.control_filename
-
-  if vim.fn.filereadable(filepath) == 0 then
-    return nil
-  end
-
-  local json = Lib.load_session_control_file(filepath)
-
-  local sessions = {
-    current = json.current,
-    alternate = json.alternate,
-  }
-
-  Lib.logger.debug("get_alternate_session_name", { sessions = sessions, json = json })
-
-  if sessions.current == sessions.alternate then
-    Lib.logger.info("Current session is the same as alternate, returning nil")
-    return nil
-  end
-
-  if not sessions.alternate then
+  local sessions = require("auto-session.history").read(session_control_conf)
+  if not sessions.alternate or sessions.current == sessions.alternate then
     return nil
   end
 
