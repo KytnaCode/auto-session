@@ -305,6 +305,8 @@ require("auto-session").setup({
 
 ### Keep selected windows
 
+If the last window contains an unsupported named `nofile` panel, automatic saves temporarily replace it with a blank buffer. This keeps its name out of the session so a plugin can reuse it after restore. The panel returns after the save attempt unless a hook replaced the window or edited its buffer. An explicit `:AutoSession save` keeps the existing layout. Use a pre-save hook for panels that need special handling on manual saves too.
+
 On automatic saves, `close_unsupported_windows` skips terminals, buffers with unsaved edits and files readable on disk. Its type lists add exemptions. The optional `preserve_window(win, buf)` predicate runs only for the remaining candidates. Return true to keep a particular pane. A thrown error aborts preparation. For example, to keep ordinary buffers and windows that your configuration marks explicitly, use
 
 ```lua
