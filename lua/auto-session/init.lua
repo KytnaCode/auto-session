@@ -1,6 +1,7 @@
 local Lib = require("auto-session.lib")
 local Config = require("auto-session.config")
 local Storage = require("auto-session.storage")
+local Restart = require("auto-session.restart")
 
 local uv = vim.uv
 
@@ -401,10 +402,9 @@ local function delete_session_file(session_path, session_name, expected, modern)
   return true
 end
 
----Apply filters, creation policy and empty-session cleanup before saving.
----@return boolean saved False also covers skipped saves and empty-session deletion.
----@param outgoing? string Captured directory key when HEAD has already changed
-function AutoSession.auto_save_session(outgoing)
+-- A restart uses the normal automatic eligibility and veto rules, but
+-- requires an actual publication and must never delete an empty layout.
+local function autosave(outgoing, request)
   if saving or checking_policy or AutoSession.restore_in_progress or not auto_save_conditions_met() then
     Lib.logger.debug("Auto save conditions not met")
     return false
@@ -431,7 +431,8 @@ function AutoSession.auto_save_session(outgoing)
 
   -- Preparation hooks may close windows. Keep them out of the deletion
   -- path, while allowing a pure policy to veto either automatic action.
-  local empty = (Config.should_autosave or Config.auto_delete_empty_sessions) and Lib.only_blank_buffers_left()
+  local empty = (request or Config.should_autosave or Config.auto_delete_empty_sessions)
+    and Lib.only_blank_buffers_left()
   if Config.should_autosave then
     checking_policy = true
     local ok, allowed = pcall(Config.should_autosave, current_session, empty)
@@ -444,6 +445,9 @@ function AutoSession.auto_save_session(outgoing)
     end
   end
 
+  if request and empty then
+    return false -- Restart must never delete a layout.
+  end
   if Config.auto_delete_empty_sessions and empty then
     if owned then
       local path = vim.fn.fnamemodify(AutoSession.get_root_dir() .. get_session_file_name(current_session), ":p")
@@ -455,7 +459,20 @@ function AutoSession.auto_save_session(outgoing)
   end
 
   -- Don't try to show a message as we're exiting
-  return AutoSession.save_session(current_session, { show_message = false, is_autosave = true })
+  return AutoSession.save_session(current_session, { show_message = false, is_autosave = true, restart = request })
+end
+
+---Apply filters, creation policy and empty-session cleanup before saving.
+---@return boolean saved False also covers skipped saves and empty-session deletion.
+---@param outgoing? string Captured directory key when HEAD has already changed
+function AutoSession.auto_save_session(outgoing)
+  return autosave(outgoing)
+end
+
+---Save once before restarting. A skipped or failed save leaves this editor open.
+---@return boolean
+function AutoSession.restart()
+  return Restart.start(autosave)
 end
 
 ---@private
@@ -657,19 +674,30 @@ local function parent_exited(parent)
   return code == "ESRCH"
 end
 
-local function finish_restart(ready, initial_session)
+local function finish_restart(ready, initial_session, request)
   restart_pending = false
   -- A manual save or restore while waiting supersedes startup.
   if not Config.enabled or vim.v.this_session ~= initial_session then
     return
   end
-  if not ready or Lib.has_modified_buffers() then
+  local reason
+  if not ready then
+    reason = "Could not confirm the previous editor exited"
+  elseif Lib.has_modified_buffers() then
+    reason = "Unsaved changes"
+  elseif request then
+    local ok, restored = pcall(Restart.restore, request, AutoSession)
+    if ok and restored then
+      return
+    end
+    reason = "Could not verify or restore the saved session"
+  end
+  if reason then
     Config.auto_save = false
-    local reason = ready and "Unsaved changes" or "Could not confirm the previous editor exited"
     vim.notify(
       reason
         .. ". Skipped restart restore and disabled autosave. "
-        .. "Check your session before :AutoSession restore and :AutoSession enable.",
+        .. "Inspect your files before :AutoSession restore [name] and :AutoSession enable.",
       vim.log.levels.WARN
     )
     AutoSession.run_cmds("no_restore", true)
@@ -685,16 +713,19 @@ function AutoSession.start()
   if not is_enabled() then
     return false
   end
-  local parent, timeout = restart_parent, Config.restart_wait_ms
-  restart_parent = nil
-  if parent and parent > 1 and timeout > 0 and auto_restore() then
+  local parent, timeout, request = restart_parent, Config.restart_wait_ms, Restart.incoming
+  restart_parent, Restart.incoming = nil, nil
+  if request or (parent and parent > 1 and timeout > 0 and auto_restore()) then
+    if timeout == 0 then
+      timeout = 5000
+    end
     restart_pending = true
     local initial_session = vim.v.this_session
     local deadline = uv.hrtime() + timeout * 1e6
     local function poll()
-      local ready = parent_exited(parent)
+      local ready = not parent or parent <= 1 or parent_exited(parent)
       if ready or uv.hrtime() >= deadline or not Config.enabled then
-        finish_restart(ready, initial_session)
+        finish_restart(ready, initial_session, request)
       else
         vim.defer_fn(poll, 10)
       end
@@ -806,6 +837,10 @@ local function save(ctx, opts)
     return false
   end
 
+  if opts.restart then
+    assert(not Lib.has_modified_buffers(), "Unsaved edits during restart preparation")
+  end
+
   -- The main script can succeed even if a companion fails afterwards.
   local version
   local function companions(publication)
@@ -850,7 +885,10 @@ local function save(ctx, opts)
   end
 
   remember(path, version)
-  AutoSession.run_cmds("post_save", name)
+  if opts.restart then
+    Restart.capture(opts.restart, path, version, manual)
+  end
+  AutoSession.run_cmds("post_save", name, opts.restart ~= nil)
   if opts.show_message ~= false then
     vim.notify("Saved session: " .. Lib.get_session_display_name(filename))
   end
@@ -878,6 +916,7 @@ function AutoSession.save_session(session_name, opts)
   opts = opts or {}
   local previous, manual = vim.v.this_session, AutoSession.manually_named_session
   local ctx = { name = session_name, is_autosave = opts.is_autosave == true, published = false }
+  ctx.is_restart = opts.restart ~= nil
   local ok, result = pcall(save, ctx, opts)
   if ctx.recover_panel then
     local recovered, err = pcall(ctx.recover_panel)
@@ -902,8 +941,13 @@ function AutoSession.save_session(session_name, opts)
     ctx.reason = "success"
   end
   ctx.success = ctx.reason == "success"
-  AutoSession.run_cmds("save_complete", ctx)
+  local _, observer_failed = AutoSession.run_cmds("save_complete", ctx)
   saving = false
+  if opts.restart and observer_failed then
+    -- An observer cannot undo a successful write, but the user can still
+    -- address its failure before leaving this editor.
+    opts.restart.observer_failed = true
+  end
   if not ok then
     local message = ctx.published and "Session script saved, but follow-up failed: " or "Failed to save session: "
     Lib.logger.error(message .. tostring(result))
@@ -984,12 +1028,15 @@ end
 
 -- Recheck around user code instead of holding a filesystem lock through
 -- arbitrary callbacks. Neovim also sources the adjacent x.vim automatically.
-local function restore_guard(path)
+local function restore_guard(path, stamp)
   Storage.check_spelling(path)
   local version = assert(uv.fs_stat(path))
   local extra = vim.endswith(path, ".vim") and Storage.extra_path(path) or nil
   local commands = extra and Storage.entry(extra)
   local function check(inspect)
+    if stamp then
+      assert(stamp == Storage.layout_stamp(path), "Restart layout changed: " .. path)
+    end
     if inspect then
       assert(Lib.is_complete_session(path), "Incomplete or unreadable session: " .. path)
       assert(not extra or not Storage.conflicting_layout(path), "Overlapping session files: " .. path)
@@ -1021,9 +1068,9 @@ local function load_layout(ctx, opts)
   if target and target.legacy then
     migrate = Storage.prepare_migration(target.legacy, path, target.version)
   end
-  local version, check = restore_guard(migrate and target.legacy or path)
+  local version, check = restore_guard(migrate and target.legacy or path, opts.restart_stamp)
   check(true)
-  local results = AutoSession.run_cmds("pre_restore", ctx.name) or {}
+  local results = AutoSession.run_cmds("pre_restore", ctx.name, opts.restart_stamp ~= nil) or {}
   if opts.is_autorestore and vim.tbl_contains(results, false) then
     vim.notify("Not auto-restoring session because a pre_restore hook returned false")
     return false
@@ -1040,6 +1087,9 @@ local function load_layout(ctx, opts)
   end
   check(true)
 
+  if opts.restart_stamp then
+    assert(not Lib.has_modified_buffers(), "Unsaved edits during restart")
+  end
   ctx.started = true
   if Config.git_auto_restore_on_branch_change then
     require("auto-session.git").stop_watcher()

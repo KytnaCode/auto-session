@@ -126,6 +126,10 @@ auto-session-commands` opens the command reference.
   :AutoSession restore [name]         Load a name or the current
                                       directory.
 
+  :AutoSession restart                Save once and reopen that exact
+                                      layout in a new editor. Requires
+                                      native restart support.
+
   :AutoSession search                 Open the session picker.
 
   :AutoSession delete [name]          Delete a name or the current
@@ -191,23 +195,32 @@ empty cleanup too.
 
 RESTARTING NEOVIM            *auto-session-startup-and-exit-restarting-neovim*
 
-On builds with `:restart!` and `v:startreason`, a new editor can reach
-`VimEnter` before the previous editor saves on exit. If you use `:restart!` to
-let AutoSession manage the layout, set `restart_wait_ms = 5000` to wait up to
-five seconds for that process to exit. The default is `0`, which leaves startup
-timing unchanged.
+Save your edits first, including hidden buffers. Run `:AutoSession restart` on
+Neovim 0.12.5 or newer with native restart support. This keeps a manual name
+such as `weekly notes` even if a different session exists for the same
+directory. The command takes no arguments. The equivalent Lua call is
+`require("auto-session").restart()`.
 
-The check runs after `VimEnter` without blocking the editor. Automatic saves
-pause while the previous editor exits. Saving or restoring another session
-manually takes precedence over the pending startup restore. If the timeout
-expires or the incoming editor has modified buffers, the plugin skips restore,
-disables autosave and runs `no_restore_cmds` with `true`. Check that the
-previous editor has exited and save any drafts before using `:AutoSession
-restore` and `:AutoSession enable`.
+The command uses the normal autosave filters, preparation hooks and companion
+writers. Disabled autosave, a suppressed directory, an empty layout, unsaved
+edits, a veto or a failed save leaves you in the current editor. It never
+deletes an empty session. Check `:messages` for details. A late failure can
+leave a new script on disk, so check the companions before retrying.
 
-This option checks process exit. An outgoing save can still fail. Ordinary
-launches, plain `:restart`, disabled automatic restore and Neovim 0.12.0 retain
-their usual behavior. AutoSession does not remap `ZR`.
+The new editor restores the requested layout once, even if ordinary startup
+restore is off. It waits up to `restart_wait_ms` for the old editor to exit
+(five seconds when set to zero for this command). A manual save or restore
+during the wait takes precedence. A timeout, new edits, a changed script or
+companion, or a failed restore stops the handoff and disables autosave. There
+is no fallback to the current directory or latest session. Save any drafts,
+check the files, then use `:AutoSession restore` or `:AutoSession restore
+weekly notes` and `:AutoSession enable`.
+
+Native commands remain available. AutoSession does not remap `ZR`.
+
+- Plain `:restart` on builds with the native protocol lets Neovim save and restore its own temporary layout. AutoSession skips its automatic exit save and startup hooks for that restart.
+- Direct `:restart!` skips Neovim’s own layout. AutoSession retains its ordinary exit and startup policies. Set `restart_wait_ms = 5000` to wait for the outgoing process without blocking startup. The default `0` starts immediately. Process exit alone cannot confirm a successful save or identify a manual session.
+- On older builds such as 0.12.0, the new command reports that native restart support is missing. Existing startup and exit behavior is unchanged.
 
 
 COMMON SETUPS                    *auto-session-startup-and-exit-common-setups*
@@ -468,7 +481,7 @@ into one setup call.
 - `pre_autosave_cmds` runs for eligible automatic saves, before window cleanup. Its argument is the logical session name. Return `false` to veto the save before cleanup.
 - `pre_save_cmds` and `pre_restore_cmds` receive the session name. Returning `false` cancels an automatic operation. Explicit saves and restores ignore that veto.
 - `post_save_cmds` and `post_restore_cmds` run after success. Restore and delete hooks can receive a display label with branch or tag annotations. Use `vim.v.this_session` after restore to find the actual script. In both save modes, the first exception during preparation stops later hooks and prevents publication. Collection errors stop the remaining work after publication.
-- `save_failed_cmds` runs once after a veto or save failure. Its argument includes `name`, `path` when known, `is_autosave`, `published`, `reason` (`"veto"` or `"error"`) and an optional `error` message.
+- `save_failed_cmds` runs once after a veto or save failure. Its argument includes `name`, `path` when known, `is_autosave`, `is_restart`, `published`, `reason` (`"veto"` or `"error"`) and an optional `error` message.
 - `save_complete_cmds` runs once after `post_save_cmds` or `save_failed_cmds` for each save attempt. The result adds `success` and allows `reason = "success"`. Filtered autosaves and recursive requests run no save hooks. An observer error is logged and leaves the save result unchanged.
 - `pre_delete_cmds` runs before the delete attempt. Its return value does not cancel deletion. `post_delete_cmds` follows successful deletion of the primary script.
 - `no_restore_cmds` runs when automatic restore finds no usable session. Its argument is `true` at startup, `false` on later attempts and absent for piped input.
@@ -845,6 +858,7 @@ TYPES                                       *auto-session-configuration-types*
     ---@field name? string
     ---@field path? string
     ---@field is_autosave boolean
+    ---@field is_restart boolean True for a save requested by :AutoSession restart
     ---@field published boolean Whether the writer published the main script
     ---@field error? string
     ---

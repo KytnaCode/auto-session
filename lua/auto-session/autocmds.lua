@@ -1,6 +1,7 @@
 local Lib = require("auto-session.lib")
 local Config = require("auto-session.config")
 local AutoSession = require("auto-session")
+local Restart = require("auto-session.restart")
 
 local M = {}
 
@@ -111,6 +112,13 @@ local function setup_dirchanged_autocmds()
 end
 
 local user_commands = {
+  restart = function(arg)
+    if arg then
+      Lib.logger.error("AutoSession restart takes no arguments")
+      return
+    end
+    AutoSession.restart()
+  end,
   save = AutoSession.save_session,
   restore = AutoSession.restore_session,
   delete = AutoSession.delete_session,
@@ -276,6 +284,9 @@ function M.setup_autocmds()
     pattern = "*",
     nested = true,
     callback = function()
+      if vim.v.startreason == "restart" and Restart.supported() then
+        return -- Plain :restart owns its temporary layout.
+      end
       if vim.g.in_pager_mode then
         -- Don't auto restore session in pager mode
         Lib.logger.debug("In pager mode, skipping auto restore")
@@ -313,6 +324,9 @@ function M.setup_autocmds()
     group = group,
     pattern = "*",
     callback = function()
+      if Restart.outgoing or (vim.v.exitreason == "restart" and Restart.supported()) then
+        return
+      end
       -- If we're in pager mode or we're in a subprocess, don't save on exit
       if not vim.g.in_pager_mode and not vim.env.NVIM then
         AutoSession.auto_save_session()
