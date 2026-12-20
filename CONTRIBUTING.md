@@ -65,7 +65,7 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | Completion results or callback order | `make tests/save_completion_spec.lua` |
 | History rotation, filesystem errors and literal roots | `make tests/history_spec.lua` |
 | Private diagnostics, large previews and branch vetoes | `make tests/hygiene_spec.lua` |
-| Restart timing or interrupted startup | `make tests/restart_spec.lua` |
+| Restart timing or interrupted startup | `make tests/restart_spec.lua tests/verified_restart_spec.lua` |
 | Locks, ShaDa, metadata and companion ownership | `make tests/managed_files_spec.lua` |
 | Two editors or interrupted command writes | `make tests/concurrent_save_spec.lua` |
 | Restoring preserved edits with `confirm` | `make tests/restore_confirm_spec.lua` |
@@ -97,7 +97,7 @@ To reproduce the stale-editor case interactively, use two instances of the demo 
 
 For cross-process bugs, follow [concurrent_save_spec.lua](tests/concurrent_save_spec.lua). It starts another headless Neovim with `-u NONE -i NONE`, shares only a disposable session directory and waits for a file signal at a precise write boundary. Cover both a resumed writer and a killed writer where supported. Keep plugin-specific fixtures in the consuming configuration. The core suite must run without any user configuration.
 
-The [restart fixture](tests/fixtures/restart.lua) launches real `:restart!` pairs on Linux builds exposing `v:startreason`. Use Neovim 0.12.7 and 0.13.0 to exercise the delayed save, timeout, scheduled draft, manual override and default behavior. The two releases handle startup RPCs differently. On Neovim 0.12.0 the spec checks configuration validation only. The two processes use a temporary directory to report which tabs and extra commands were actually restored.
+The [restart fixture](tests/fixtures/restart.lua) launches real `:AutoSession restart`, `:restart` and `:restart!` pairs on Linux builds exposing `v:startreason`. Use Neovim 0.12.7 and 0.13.0 to exercise the delayed save, timeout, scheduled draft, manual override and default behavior. The two releases handle startup RPCs differently. On Neovim 0.12.0 the specs check configuration and command refusal. The [failure tests](tests/verified_restart_spec.lua) intercept the final restart command to keep the test runner alive. They also run on native macOS and Windows. The two processes use a temporary directory to report which tabs and extra commands were actually restored.
 
 ### Troubleshooting the harness
 
@@ -135,7 +135,7 @@ Pull requests, pushes to `main` and manual runs verify the checkout with read-on
 make TEST_PLUGINS=core tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
   tests/delete_failure_spec.lua tests/restore_safety_spec.lua \
   tests/managed_files_spec.lua tests/restart_spec.lua tests/session_identity_spec.lua \
-  tests/history_spec.lua tests/hygiene_spec.lua
+  tests/history_spec.lua tests/hygiene_spec.lua tests/last_panel_spec.lua tests/verified_restart_spec.lua
 ```
 
 On macOS, run `export TMPDIR="$(cd "$TMPDIR" && pwd -P)"` first. This lets the injected rename failure compare the same physical path as the session writer.
