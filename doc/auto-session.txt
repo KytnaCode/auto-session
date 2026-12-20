@@ -16,6 +16,7 @@ Table of Contents                             *auto-session-table-of-contents*
   - Common setups                |auto-session-startup-and-exit-common-setups|
 5. Directories and Git                      |auto-session-directories-and-git|
 6. Session picker                                |auto-session-session-picker|
+  - Alternate session history|auto-session-session-picker-alternate-session-history|
 7. Storage                                              |auto-session-storage|
   - Older session names             |auto-session-storage-older-session-names|
   - Atomic saves                           |auto-session-storage-atomic-saves|
@@ -196,11 +197,13 @@ let AutoSession manage the layout, set `restart_wait_ms = 5000` to wait up to
 five seconds for that process to exit. The default is `0`, which leaves startup
 timing unchanged.
 
-The wait runs after `VimEnter` returns and can delay input. Automatic saves are
-suspended during the wait. If the timeout expires or the incoming editor has
-modified buffers, the plugin skips restore, disables autosave and runs
-`no_restore_cmds` with `true`. Check that the previous editor has exited and
-save any drafts before using `:AutoSession restore` and `:AutoSession enable`.
+The check runs after `VimEnter` without blocking the editor. Automatic saves
+pause while the previous editor exits. Saving or restoring another session
+manually takes precedence over the pending startup restore. If the timeout
+expires or the incoming editor has modified buffers, the plugin skips restore,
+disables autosave and runs `no_restore_cmds` with `true`. Check that the
+previous editor has exited and save any drafts before using `:AutoSession
+restore` and `:AutoSession enable`.
 
 This option checks process exit. An outgoing save can still fail. Ordinary
 launches, plain `:restart`, disabled automatic restore and Neovim 0.12.0 retain
@@ -260,7 +263,7 @@ it alongside its descendants. Matching does not enumerate the directory tree.
 
 - `cwd_change_handling = true` saves before a global `:cd` and schedules a restore in the new directory. Window-local and tab-local changes are ignored. If there are unsaved changes and an incoming session, AutoSession skips the restore and disables autosave. Write your edits before running `:AutoSession restore` and `:AutoSession enable`.
 - `single_session_mode = true` keeps one active layout across directories. Enabling directory change handling disables this mode.
-- `git_use_branch_name = true` adds the current Git branch to directory session names. Enable `git_auto_restore_on_branch_change` as well to watch Git HEAD. If the new branch has no session, save one there. Use directory sessions for branch tracking.
+- `git_use_branch_name = true` adds the current Git branch to directory session names. Enable `git_auto_restore_on_branch_change` as well to watch Git HEAD. If the new branch has no session, save one there. Use directory sessions for branch tracking. If a policy rejects the outgoing save, the attempt leaves the active session name intact. An incoming restore can still change the active layout.
 - `custom_session_tag` can return an additional label, for example the current tmux workspace name.
 
 
@@ -293,13 +296,35 @@ fzf-lua’s `winopts`. Choose `previewer = "summary"` or `"active_buffer"`, or
 pass a function returning lines and an optional filetype. The Telescope
 extension also exposes `:Telescope session-lens`.
 
+Picker summaries and custom preview functions read session scripts up to 8 MiB.
+Active file previews accept regular files up to 1 MiB. These limits affect
+previews only. Opening a trusted session still uses the native script.
+
+
+ALTERNATE SESSION HISTORY *auto-session-session-picker-alternate-session-history*
+
+After a successful restore, AutoSession records the current and previous script
+paths in `stdpath('data')/auto_session/session_control.json`. A save alone
+leaves this history unchanged. Under `session_lens.session_control`,
+`control_dir` accepts a directory with or without a trailing separator. Use a
+plain filename such as `session_control.json` for `control_filename`. Reserve
+`.vim` and `.vim.*` names for session files.
+
+If the alternate shortcut stops working, check that both sessions are still in
+the configured root. A busy lock, read-only path, linked file, malformed JSON
+or history larger than 1 MiB can prevent an update. Your restored layout
+remains usable. After closing other editors, move the history file aside and
+restore two distinct sessions to rebuild it. Keep the old file private because
+it can contain project paths.
+
 
 ==============================================================================
 7. Storage                                              *auto-session-storage*
 
-Sessions live under `vim.fn.stdpath("data") .. "/sessions/"` by default. File
-names use percent encoding. **Keep this directory private and trusted.** Neovim
-executes session scripts and their extra commands.
+Sessions live under `vim.fn.stdpath("data") .. "/sessions/"` by default.
+Storage directories accept `~` and `$VAR`. Brackets and other glob characters
+are literal. File names use percent encoding. **Keep this directory private and
+trusted.** Neovim executes session scripts and their extra commands.
 
 For `work.vim`, Neovim automatically sources `workx.vim` if present.
 AutoSession reserves that path for extra commands and custom data. Avoid pairs
@@ -624,9 +649,11 @@ reports failure and runs recovery.
   :echo v:this_session                The active script path. An empty
                                       string means no script is active.
 
-  :checkhealth auto-session           The session directory, selected
-                                      picker and configuration warnings.
+  :checkhealth auto-session           The writer, layout type, picker,
+                                      explicit option names and
+                                      configuration warnings.
   -----------------------------------------------------------------------
+- Inspect the session directory locally with `:lua print(require('auto-session').get_root_dir())`. Redact paths, session names, hook errors and project details before sharing logs.
 - Run `:set sessionoptions?` and `:messages`. Set `log_level = "debug"` temporarily to see how AutoSession chose a name or skipped an operation.
 - If startup does nothing, confirm the plugin loads before `VimEnter` and check the launch arguments and directory filters. If a dashboard replaces your layout, add its filetype to `bypass_save_filetypes` or show it from `no_restore_cmds`.
 - If a layout will not load, back up the script and companions before trying a manual restore. To test outside the plugin, use `:source` only with trusted scripts. Resolve errors before running `:AutoSession enable`.

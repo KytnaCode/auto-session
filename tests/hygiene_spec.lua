@@ -80,3 +80,25 @@ describe("Private diagnostics and branch transitions", function()
     assert.True(#table.concat(lines) < 200)
   end)
 end)
+
+describe("Test profile isolation", function()
+  it("refuses to clean a different data directory", function()
+    local original = vim.env.XDG_DATA_HOME
+    local scratch = vim.fn.tempname()
+    vim.env.XDG_DATA_HOME = scratch
+    local dir = vim.fn.stdpath("data") .. "/sessions"
+    local ok, err = pcall(function()
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ "unrelated" }, dir .. "/keep.vim")
+      local loaded, helper = pcall(dofile, "tests/test_lib.lua")
+      if loaded then
+        helper.clearSessionFilesAndBuffers()
+      end
+      assert.same({ "unrelated" }, vim.fn.readfile(dir .. "/keep.vim"))
+      assert.False(loaded)
+    end)
+    vim.env.XDG_DATA_HOME = original
+    vim.fn.delete(scratch, "rf")
+    assert.True(ok, err)
+  end)
+end)

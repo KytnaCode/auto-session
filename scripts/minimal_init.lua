@@ -9,6 +9,11 @@ for _, name in ipairs({ "config", "data", "state", "cache" }) do
   vim.env[("XDG_%s_HOME"):format(name:upper())] = root .. name
 end
 
+-- The test helper checks this before deleting any fixture files.
+local data = vim.fn.stdpath("data")
+assert(vim.fs.dirname(data) == vim.fs.normalize(root .. "data", { expand_env = false }), "Unexpected test data root")
+vim.g.auto_session_test_data = data
+
 -- Load only the declared test dependencies. An old checkout or a failed
 -- bootstrap may have left other directories in the cache.
 for _, line in ipairs(vim.fn.readfile("scripts/test-plugins.lock")) do

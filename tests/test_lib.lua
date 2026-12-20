@@ -1,3 +1,17 @@
+-- A standalone :PlenaryBustedFile can inherit the user's data directory.
+-- Refuse to set up or clean sessions until the isolated init has run.
+local data = vim.fn.stdpath("data")
+assert(vim.g.auto_session_test_data == data, "Run the tests with make and scripts/minimal_init.lua")
+
+local function check_directories()
+  local parent = vim.fs.dirname(data)
+  for _, path in ipairs({ vim.fs.dirname(parent), parent, data, data .. "/sessions", data .. "/auto_session" }) do
+    local stat, _, code = vim.uv.fs_lstat(path)
+    assert(code == "ENOENT" or stat and stat.type == "directory", "Unsafe test directory: " .. path)
+  end
+end
+check_directories()
+
 local asLib = require("auto-session.lib")
 local M = {}
 
@@ -32,9 +46,9 @@ M.test_file = M.tests_base_dir .. "/test_files/test.txt"
 M.other_file = M.tests_base_dir .. "/test_files/other.txt"
 
 -- scripts/minimal_init.lua points stdpath("data") inside this checkout.
-M.session_dir = vim.fn.expand(vim.fn.stdpath("data") .. "/sessions/")
+M.session_dir = data .. "/sessions/"
 
-M.session_control_dir = vim.fn.stdpath("data") .. "/auto_session/"
+M.session_control_dir = data .. "/auto_session/"
 
 -- Construct the session name for the current directory
 M.default_session_name = vim.fn.getcwd()
@@ -77,15 +91,8 @@ function M.assertSessionDoesNotHaveFile(session_path, file)
   assert.equals(false, M.sessionHasFile(session_path, file))
 end
 
----Clear session directory, session control file, and delete all buffers
-function M.clearSessionFilesAndBuffers()
-  M.clearSessionFiles(M.session_dir)
-  M.clearSessionFiles(M.session_control_dir)
-  vim.cmd("silent %bw")
-end
-
 ---Only remove generated files within the test directory.
-function M.clearSessionFiles(dir)
+local function clear_files(dir)
   if vim.fn.isdirectory(dir) == 0 then
     return
   end
@@ -94,6 +101,14 @@ function M.clearSessionFiles(dir)
       vim.fn.delete(vim.fs.joinpath(dir, name))
     end
   end
+end
+
+---Clear session directory, session control file, and delete all buffers
+function M.clearSessionFilesAndBuffers()
+  check_directories()
+  clear_files(M.session_dir)
+  clear_files(M.session_control_dir)
+  vim.cmd("silent %bw")
 end
 
 function M.createFile(file_path)

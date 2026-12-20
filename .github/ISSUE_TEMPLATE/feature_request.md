@@ -5,14 +5,14 @@ title: "[FEATURE]"
 labels: enhancement
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+## Workflow
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen.
+Which command or editor event starts the workflow? Describe the outcome you need and what happens today.
 
-**Describe alternatives you've considered**
-A clear and concise description of any alternative solutions or features you've considered.
+## Proposed behavior
 
-**Additional context**
-Add any other context or screenshots about the feature request here.
+Give a small example. Mention any effect on existing sessions, failure recovery or other editors sharing the same directory.
+
+## Alternatives
+
+Include any settings or hooks you tried. Replace private paths and project names with examples.

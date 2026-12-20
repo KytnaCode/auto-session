@@ -12,6 +12,7 @@ Start with the [isolated demo](../CONTRIBUTING.md#try-your-checkout-in-neovim) i
 | How does a save reach disk? | `save_session` in `init.lua` chooses the writer | [atomic.lua](../lua/auto-session/atomic.lua) stages and renames when enabled |
 | Which files can be changed together? | [storage.lua](../lua/auto-session/storage.lua) owns locks, versions and companion names | [managed_files_spec.lua](../tests/managed_files_spec.lua) checks failure paths |
 | Who changes sessions when Git switches branches? | [git.lua](../lua/auto-session/git.lua) watches the repository's HEAD | `on_git_watch_event` saves the outgoing branch and requests a restore |
+| Where is the alternate layout stored? | [history.lua](../lua/auto-session/history.lua) validates and rotates the two paths | [history_spec.lua](../tests/history_spec.lua) exercises failed updates |
 | How is a picker chosen? | [pickers/init.lua](../lua/auto-session/pickers/init.lua) resolves and caches the backend | [Picker adapters](../lua/auto-session/pickers) map selections to core operations |
 
 The `auto_*` functions in `init.lua` decide **whether** automatic work should happen. The underlying `save_session`, `restore_session` and `delete_session` functions implement the operations. A manual command can succeed when an automatic attempt would be filtered out. Start debugging at the layer that made the decision.
@@ -59,14 +60,20 @@ Neovim treats `workx.vim` as the extra-command file for `work.vim`. It might als
 
 ## Startup and transitions
 
-`setup` records the launch arguments before other plugins can rewrite them. [Config.setup](../lua/auto-session/config.lua) copies overrides, converts older plugin settings and merges defaults. The config metatable forwards runtime changes such as disabling autosave to the active options. `:checkhealth auto-session` displays the explicit overrides too.
+`setup` records the launch arguments before other plugins can rewrite them. [Config.setup](../lua/auto-session/config.lua) copies overrides, converts older plugin settings and merges defaults. The config metatable forwards runtime changes such as disabling autosave to the active options. `:checkhealth auto-session` reports override names, writer and layout type. Keep personal paths and hook values out of this output.
 
 - **Startup.** `VimEnter` calls `start`, optionally waiting for the lazy.nvim window to close. The startup function handles a single directory argument separately from the current-directory and last-session fallback. It owns `no_restore_cmds` so one failed candidate does not trigger a dashboard before the next attempt.
-- **Restart.** On `:restart!`, the new editor may run `VimEnter` while the previous server still waits to begin its exit save. The optional `restart_wait_ms` captures the previous PID at module load. `AutoSession.start` schedules `finish_restart` so `VimEnter` can return. Waiting inside `VimEnter` can stall both servers. The scheduled callback checks parent exit, honors the timeout and refuses to wipe new edits. A timeout or draft bypasses expiry as well as restore. See [restart_spec.lua](../tests/restart_spec.lua).
+- **Restart.** On `:restart!`, the new editor may run `VimEnter` while the previous server still waits to begin its exit save. The optional `restart_wait_ms` captures the previous PID at module load. `AutoSession.start` polls for parent exit with a timer. A synchronous wait in a scheduled callback can still stall the startup RPC that permits the outgoing editor to save on Neovim 0.12.7. `finish_restart` honors a manual session switch and protects drafts created during the wait. A timeout or draft bypasses expiry as well as restore. See [restart_spec.lua](../tests/restart_spec.lua).
 - **Exit.** `VimLeavePre` requests `auto_save_session`. Check launch arguments, automatic settings, directory filters, filetypes and creation policy before investigating write failures. An empty workspace can take the deletion path.
 - **Global directory change.** `DirChangedPre` attempts the outgoing save, runs the pre-change hook and clears `v:this_session`. `DirChanged` schedules the incoming restore so terminal windows can be rebuilt. With unsaved edits and an incoming session, the guard skips restore and disables autosave. Directory changes caused by a restore are ignored.
-- **Git branch change.** The watcher captures the outgoing branch because Git already reports the new branch when the callback runs. Replacing a watcher cancels its timer. A queued callback checks its handle before acting. Read [git_watcher_spec.lua](../tests/git_watcher_spec.lua) before changing watcher lifetime.
+- **Git branch change.** The watcher captures the outgoing branch because Git already reports the new branch when the callback runs. It passes the old directory key to `auto_save_session` without assigning `v:this_session` first. A veto leaves the active identity alone. Replacing a watcher cancels its timer. A queued callback checks its handle before acting. Read [git_watcher_spec.lua](../tests/git_watcher_spec.lua) before changing watcher lifetime.
 - **Picker switch.** `autosave_and_restore` compares the target with the directory key. It may attempt an outgoing autosave and still switch if that returns `false`. Restore options apply to the incoming layout. Successful restores update current and alternate paths in the picker control file.
+
+### Picker storage and previews
+
+The restore path calls `history.record` after successfully sourcing a session. The history module takes one nonblocking lock attempt, validates the existing JSON object and rotates the paths only for a different session. `Atomic.write_metadata` stages the new file and checks the previous file version before rename. A failed history update is a warning and leaves the restore result alone. `Lib.get_alternate_session_name` checks membership in the current session root and uses the same discovery rules as the picker.
+
+`Storage.read_regular` checks the opened file against its inspected version and limits the read. Summary and custom preview reads stop at 8 MiB. Active file reads stop at 1 MiB. The fzf-lua file previewer receives a size-checked path and performs its own read. Keep these limits separate from restore validation.
 
 ## Save and restore boundaries
 
