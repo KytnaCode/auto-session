@@ -77,8 +77,9 @@ describe("SessionLens previewer config", function()
   end)
 
   it("uses custom function when set", function()
-    local custom_preview = function(session_name, session_filename, session_lines)
-      return { "CUSTOM:" .. session_name, "LINES:" .. #session_lines }, "customft"
+    local custom_preview = function(name, filename, session_lines)
+      assert.equals(name .. ".vim", filename)
+      return { "CUSTOM:" .. name, "LINES:" .. #session_lines }, "customft"
     end
     config.setup({ session_lens = { previewer = custom_preview } })
     local lines, filetype = Lib.get_session_preview(session_file_path, custom_preview)

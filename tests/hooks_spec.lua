@@ -20,14 +20,12 @@ describe("Hooks", function()
   as.setup({
     pre_save_cmds = {
       function(session_name)
-        -- print("pre_save_cmd")
         pre_save_cmd_called = true
         pre_save_session_name = session_name
       end,
     },
     post_save_cmds = {
       function(session_name)
-        -- print("post_save_cmd")
         post_save_cmd_called = true
         post_save_session_name = session_name
       end,

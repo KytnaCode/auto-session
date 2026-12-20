@@ -61,12 +61,18 @@ local function open_session_picker()
     },
     actions = {
       confirm = function(picker, item)
+        if not item then
+          return
+        end
         picker:close()
         vim.schedule(function()
           AutoSession.autosave_and_restore(item.session_name)
         end)
       end,
       session_delete = function(picker, item)
+        if not item then
+          return
+        end
         vim.schedule(function()
           AutoSession.delete_session_file(item.path, item.display_name)
           picker:find() -- refresh picker
@@ -89,8 +95,8 @@ local function open_session_picker()
           return
         end
         vim.schedule(function()
-          local new_name = vim.fn.input("New session name: ", item.text)
-          if not new_name or new_name == "" or new_name == item.text then
+          local new_name = vim.fn.input("New session name: ", item.session_name)
+          if not new_name or new_name == "" or new_name == item.session_name then
             return
           end
           AutoSession.copy_session_file(item.path, new_name)

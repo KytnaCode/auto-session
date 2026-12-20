@@ -16,17 +16,23 @@ end
 
 local function write_file(path, data)
   local fd = assert(uv.fs_open(path, "w", 438))
-  assert(uv.fs_write(fd, data, 0))
-  uv.fs_close(fd)
+  local bytes, err = uv.fs_write(fd, data, 0)
+  assert(uv.fs_close(fd))
+  assert(bytes == #data, err or "Incomplete README write")
 end
 
-local function escape_for_pattern(s)
-  return s:gsub("(%W)", "%%%1")
+-- Use byte offsets so percent signs in Lua examples stay literal.
+local function marker(text, label)
+  local first, last = text:find(label, 1, true)
+  assert(first and not text:find(label, last + 1, true), "Expected exactly one " .. label)
+  return first, last
 end
 
 local function replace_section(text, start_marker, end_marker, replacement)
-  local pattern = escape_for_pattern(start_marker) .. "(.-)" .. escape_for_pattern(end_marker)
-  return text:gsub(pattern, start_marker .. "\n\n```lua\n" .. replacement .. "\n```\n\n" .. end_marker)
+  local _, start = marker(text, start_marker)
+  local stop = marker(text, end_marker)
+  assert(start < stop, "Out of order markers for " .. start_marker)
+  return text:sub(1, start) .. "\n\n```lua\n" .. replacement .. "\n```\n\n" .. text:sub(stop)
 end
 
 local function find_matching_brace(text, open_pos)
@@ -47,7 +53,7 @@ end
 
 local function update_readme()
   local config_text = read_file(config_path)
-  local readme_text = read_file(readme_path)
+  local original = read_file(readme_path)
 
   -- Extract types section: from ---@class AutoSession.Config to next empty line
   local types_section = config_text:match("(---@class%s+AutoSession%.Config.-)\n\n")
@@ -69,11 +75,13 @@ local function update_readme()
   local config_section = config_text:sub(start_pos, close_pos)
 
   -- Replace markers with extracted content
-  readme_text = replace_section(readme_text, "<!-- types:start -->", "<!-- types:end -->", types_section)
+  local readme_text = replace_section(original, "<!-- types:start -->", "<!-- types:end -->", types_section)
   readme_text = replace_section(readme_text, "<!-- config:start -->", "<!-- config:end -->", config_section)
 
-  write_file(readme_path, readme_text)
-  print("README.md updated successfully")
+  if readme_text ~= original then
+    write_file(readme_path, readme_text)
+    print("README.md updated successfully")
+  end
 end
 
 update_readme()

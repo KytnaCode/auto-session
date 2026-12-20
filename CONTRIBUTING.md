@@ -4,7 +4,7 @@ This guide takes you from a fresh checkout to a focused test and a local Neovim 
 
 ## Run one regression
 
-Use **Neovim 0.12 or later**, Git, curl and GNU Make. The shell examples assume Bash. Use a disposable checkout in a path without spaces for the test harness. Run commands from its root.
+Use **Neovim 0.12 or later**, Git, GNU Make, Bash, curl, tar and either `sha256sum` or `shasum`. Use a disposable checkout in a path without spaces for the test harness. Run commands from its root.
 
 ```sh
 git clone https://github.com/abhi-k9/auto-session.git
@@ -13,7 +13,9 @@ nvim --version
 make tests/delete_failure_spec.lua
 ```
 
-On first use, Make runs [scripts/lazy_init.lua](scripts/lazy_init.lua) to download lazy.nvim and the test dependencies. This needs network access. Later runs reuse `.test/plugins`. You do not need to install AutoSession in your personal configuration.
+On first use, Make runs [the installer](scripts/test-plugins.sh) automatically. It downloads the revisions in [the lock file](scripts/test-plugins.lock), verifies each archive's SHA-256 before extraction and stages it under `.test`. Later runs reuse the local `.test/plugins` cache offline. Only use a checkout and cache you trust. A cache marker identifies the downloaded revision and does not verify subsequent local edits.
+
+Set `TEST_PLUGINS=core` for Plenary-only regressions in a clean checkout. The picker suite requires the full dependency set. To update a dependency, review the revision and archive, change its commit and digest together, move the old cache directory aside and rerun both suites.
 
 Expect an error message saying `Failed to delete session: mysession`. [The regression](tests/delete_failure_spec.lua) deliberately makes the primary delete fail, checks all three files, restores the real delete function and retries. Look for **one success, zero failures, zero errors** and a zero exit status.
 
@@ -61,6 +63,8 @@ Restart the demo after changing Lua source. Neovim caches required modules and A
 | Saving, rename failures, event order | `make tests/atomic_save_spec.lua` |
 | Automatic preparation, vetoes and recovery | `make tests/save_lifecycle_spec.lua` |
 | Completion results or callback order | `make tests/save_completion_spec.lua` |
+| History rotation, filesystem errors and literal roots | `make tests/history_spec.lua` |
+| Private diagnostics, large previews and branch vetoes | `make tests/hygiene_spec.lua` |
 | Restart timing or interrupted startup | `make tests/restart_spec.lua` |
 | Locks, ShaDa, metadata and companion ownership | `make tests/managed_files_spec.lua` |
 | Two editors or interrupted command writes | `make tests/concurrent_save_spec.lua` |
@@ -78,8 +82,8 @@ To reproduce the stale-editor case interactively, use two instances of the demo 
 
 ### How the runners work
 
-- `make plenary-tests` runs `tests/*_spec.lua` sequentially. Each spec file gets a fresh editor. Cases inside one file share Lua state, buffers, commands and configuration. The single-file Make targets use the Plenary fork listed in [scripts/lazy_init.lua](scripts/lazy_init.lua).
-- [scripts/minimal_init.lua](scripts/minimal_init.lua) points Neovim's standard paths into `.test` and loads the plugin and dependencies. [tests/test_lib.lua](tests/test_lib.lua) provides fixture paths and enables automatic session handling for headless tests. Ordinary headless launches skip automatic handling.
+- `make plenary-tests` runs `tests/*_spec.lua` sequentially. Each spec file gets a fresh editor. Cases inside one file share Lua state, buffers, commands and configuration.
+- [scripts/minimal_init.lua](scripts/minimal_init.lua) points Neovim's standard paths into `.test` and loads the plugin and dependencies. [tests/test_lib.lua](tests/test_lib.lua) provides fixture paths and enables automatic session handling for headless tests. Ordinary headless launches skip automatic handling. Use the Make targets. The helper refuses to clean a different profile or follow a linked test data directory.
 - `make mini-tests` runs [the picker tests](tests/mini-tests/test_ui.lua) in child Neovim processes. Install the `fzf` executable on `PATH` to include fzf-lua coverage. The suite skips those cases when it cannot find the binary. Snacks provides the interactive implementation for the `vim.ui.select` tests.
 - `make test` runs both suites. Run one suite at a time in a checkout. Concurrent runs can delete each other's fixtures. To test another Neovim build, put its `bin` directory first on `PATH` so child editors use it too.
 
@@ -93,18 +97,18 @@ To reproduce the stale-editor case interactively, use two instances of the demo 
 
 For cross-process bugs, follow [concurrent_save_spec.lua](tests/concurrent_save_spec.lua). It starts another headless Neovim with `-u NONE -i NONE`, shares only a disposable session directory and waits for a file signal at a precise write boundary. Cover both a resumed writer and a killed writer where supported. Keep plugin-specific fixtures in the consuming configuration. The core suite must run without any user configuration.
 
-The [restart fixture](tests/fixtures/restart.lua) launches real `:restart!` pairs on Linux builds exposing `v:startreason`. Run it with Neovim 0.13 or newer to exercise the delayed save, timeout, dirty buffer and default behavior. On Neovim 0.12.0 the spec checks configuration validation only. The two processes use a temporary directory to report which tabs and extra commands were actually restored.
+The [restart fixture](tests/fixtures/restart.lua) launches real `:restart!` pairs on Linux builds exposing `v:startreason`. Use Neovim 0.12.7 and 0.13.0 to exercise the delayed save, timeout, scheduled draft, manual override and default behavior. The two releases handle startup RPCs differently. On Neovim 0.12.0 the spec checks configuration validation only. The two processes use a temporary directory to report which tabs and extra commands were actually restored.
 
 ### Troubleshooting the harness
 
 | Symptom | Next check |
 | --- | --- |
-| A plugin module is missing after an interrupted download | Run `make lazy` to retry installation, then rerun the spec. |
+| A plugin module is missing after an interrupted download | Move the affected plugin directory out of `.test/plugins`, then run `make test-plugins`. A digest mismatch needs investigation before you update the lock. |
 | The UI suite ran fewer cases than expected | Check `fzf --version` in the same shell. |
 | A case only fails in the full suite | Check shared files, restored stubs, current directory and active session state. |
 | Changes seem to have no effect | In the demo, inspect `:lua print(vim.inspect(vim.api.nvim_get_runtime_file("lua/auto-session/init.lua", true)))`. The first path should be your checkout. |
 
-`make clean` removes the entire `.test` directory, including downloaded dependencies, demo sessions and any local panvimdoc checkout there. Keep anything you need before running it. It does not clean every ignored fixture under `tests/`.
+`make clean` removes the entire `.test` directory, including downloaded dependencies, demo sessions and any local panvimdoc checkout there. Keep anything you need before running it. For new filesystem tests use `vim.fn.tempname()` and create only the paths owned by the test.
 
 ## Update the documentation
 
@@ -115,7 +119,8 @@ Edit usage text in [README.md](README.md). For an option change, edit both the t
 To rebuild Neovim help, install Pandoc with Lua support and clone [panvimdoc](https://github.com/kdheepak/panvimdoc) once. The local target uses Bash and sed.
 
 ```sh
-git clone --depth 1 https://github.com/kdheepak/panvimdoc.git .test/panvimdoc
+git clone https://github.com/kdheepak/panvimdoc.git .test/panvimdoc
+git -C .test/panvimdoc checkout --detach 3ff7d8a4c9f0e09719ae3f2d2831f9f3e964680c
 make docs
 git diff -- README.md doc/auto-session.txt
 ```
@@ -124,17 +129,18 @@ If panvimdoc is already available elsewhere, use `make docs PANVIMDOC=/path/to/p
 
 ## Reproduce fork CI
 
-Pull requests, pushes to `main` and manual runs verify the checkout with read-only permissions. Linux runs both suites on Neovim 0.12.0 and 0.13.0 with fzf available. Windows and macOS run the session file and recovery regressions on 0.13.0. To repeat those checks locally, run the following from a clean checkout.
+Pull requests, pushes to `main` and manual runs verify the checkout with read-only permissions. Linux runs both suites on Neovim 0.12.0, 0.12.7 and 0.13.0 with fzf available. Windows and macOS run the session file and recovery regressions on 0.13.0. To repeat those checks locally, run the following from a clean checkout.
 
 ```sh
-make tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
+make TEST_PLUGINS=core tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
   tests/delete_failure_spec.lua tests/restore_safety_spec.lua \
-  tests/managed_files_spec.lua tests/restart_spec.lua
+  tests/managed_files_spec.lua tests/restart_spec.lua tests/session_identity_spec.lua \
+  tests/history_spec.lua tests/hygiene_spec.lua
 ```
 
 On macOS, run `export TMPDIR="$(cd "$TMPDIR" && pwd -P)"` first. This lets the injected rename failure compare the same physical path as the session writer.
 
-Keep the workflow's dependency revisions aligned with `scripts/lazy_init.lua`. During CI the runner populates `.test/plugins` directly. The docs job runs `make docs` with pinned panvimdoc and fails on a diff. Include regenerated files in your PR. To check the workflow files themselves, run `actionlint` from the repository root.
+The test workflow uses the same Make targets and lock file as local runs. The docs job runs `make docs` with pinned panvimdoc and fails on a diff. Include regenerated files in your PR. To check the workflow files themselves, run `actionlint` from the repository root.
 
 ## Before sharing changes
 

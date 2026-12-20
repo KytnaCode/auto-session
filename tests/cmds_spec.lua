@@ -7,7 +7,6 @@ describe("The default config", function()
   local c = require("auto-session.config")
   as.setup({
     legacy_cmds = false,
-    -- log_level = "debug",
   })
 
   TL.clearSessionFilesAndBuffers()
@@ -100,12 +99,10 @@ describe("The default config", function()
 
   it("can complete session names", function()
     local sessions = Lib.complete_session_for_dir(TL.session_dir, "")
-    -- print(vim.inspect(sessions))
 
     assert.True(vim.tbl_contains(sessions, TL.default_session_name))
     assert.True(vim.tbl_contains(sessions, TL.named_session_name))
 
-    -- print(vim.inspect(sessions))
     -- With my prefix, only named session should be present
     sessions = Lib.complete_session_for_dir(TL.session_dir, "my")
     assert.False(vim.tbl_contains(sessions, TL.default_session_name))
@@ -188,7 +185,6 @@ describe("The default config", function()
     as.disable_auto_save()
 
     vim.cmd("AutoSession purgeOrphaned")
-    -- print(TL.default_session_path)
 
     assert.equals(1, vim.fn.filereadable(TL.default_session_path))
     assert.equals(1, vim.fn.filereadable(TL.named_session_path))

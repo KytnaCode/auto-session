@@ -37,34 +37,25 @@ function Lib.is_empty_table(t)
   return next(t) == nil
 end
 
----Expand and create the session directory. Callers append encoded basenames
----directly, so the returned path must include its trailing separator.
----@param root_dir string The session root directory
----@return string The validated session root directory with a trailing path separator
-function Lib.validate_root_dir(root_dir)
-  root_dir = Lib.ensure_trailing_separator(Lib.expand(root_dir))
-
-  if vim.fn.isdirectory(root_dir) == Lib._VIM_FALSE then
-    vim.fn.mkdir(root_dir, "p")
-
-    -- Check the result on disk. mkdir itself may raise on a permission error.
-    if vim.fn.isdirectory(Lib.expand(root_dir)) == Lib._VIM_FALSE then
-      local fallback = vim.fn.stdpath("data") .. "/sessions/"
-      vim.cmd(
-        "echoerr 'Invalid auto_session_root_dir. "
-          .. "Path does not exist or is not a directory. "
-          .. string.format("Defaulting to %s.", fallback)
-      )
-      return fallback
-    end
-  end
-  return root_dir
+-- Storage paths support ~ and $VARS, but are never globs. In particular,
+-- expand("project[1]") could silently choose the adjacent project1 directory.
+function Lib.storage_dir(dir)
+  assert(type(dir) == "string" and dir ~= "", "Expected a nonempty storage directory")
+  local expanded = dir:gsub("%$([%w_]+)", uv.os_getenv)
+  return Lib.ensure_trailing_separator(vim.fn.fnamemodify(vim.fs.abspath(expanded), ":p"))
 end
 
 function Lib.init_dir(dir)
-  if vim.fn.isdirectory(Lib.expand(dir)) == Lib._VIM_FALSE then
-    vim.fn.mkdir(dir, "p")
+  if vim.fn.isdirectory(dir) == 0 then
+    vim.fn.mkdir(dir, "p", 448)
+    assert(vim.fn.isdirectory(dir) == 1, "Cannot create AutoSession directory: " .. dir)
   end
+end
+
+function Lib.validate_root_dir(root_dir)
+  local dir = Lib.storage_dir(root_dir)
+  Lib.init_dir(dir)
+  return dir
 end
 
 ---Returns a string that's guaranteed to end in a path separator
@@ -126,7 +117,7 @@ local function legacy_win32_escaped_dir(dir)
   if not vim.o.shellslash then
     dir = dir:gsub("\\", "-")
   end
-  -- need to escape forward slash as well for windows, see issue #202
+  -- Windows accepts both separators even with shellslash disabled.
   dir = dir:gsub("/", "-")
 
   return dir
@@ -467,27 +458,9 @@ function Lib.is_session_file(session_path)
   return session_stat(session_path) ~= nil
 end
 
----Decodes the contents of session_control_file_path as a JSON object and returns it.
----Returns an empty table if the file doesn't exist or if the contents couldn't be decoded
----@param session_control_file_path string
----@return table Contents of the decoded JSON file, or an empty table
-function Lib.load_session_control_file(session_control_file_path)
-  -- No file, return empty table
-  if vim.fn.filereadable(session_control_file_path) ~= 1 then
-    return {}
-  end
-
-  local file_lines = vim.fn.readfile(session_control_file_path)
-  local content = table.concat(file_lines, " ")
-
-  local success, json = pcall(vim.json.decode, content)
-
-  -- Failed to decode, return an empty table
-  if not success or not json then
-    return {}
-  end
-
-  return json --[[@as table]]
+---Read picker metadata. Retain the empty-table result for missing or invalid files.
+function Lib.load_session_control_file(path)
+  return require("auto-session.history").load(path)
 end
 
 -- A picker restores by logical name but deletes by path. Hide a shadowed
@@ -629,8 +602,8 @@ function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
 
   local failed = false
   local results = {}
-  for _, cmd in ipairs(cmds) do
-    Lib.logger.debug(string.format("Running %s command: %s", hook_name, cmd))
+  for index, cmd in ipairs(cmds) do
+    Lib.logger.debug("Running hook", hook_name, index)
     local success, result
 
     if type(cmd) == "function" then
@@ -645,7 +618,7 @@ function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
         error(string.format("%s hook failed: %s", hook_name, result), 0)
       end
       failed = true
-      Lib.logger.error(string.format("Error running %s. error: %s", cmd, result))
+      Lib.logger.error(string.format("%s hook %d failed: %s", hook_name, index, result))
     else
       table.insert(results, result)
     end
@@ -654,8 +627,7 @@ function Lib.run_hook_cmds(cmds, hook_name, arg, fail_fast)
 end
 
 ---Split any strings on newlines and add each one to the output table
----Also flatten any embedded tables and and their values into the root table
----(non recursive so only one level deep)
+---Flatten one level of command lists.
 ---@param input table|nil
 ---@return table The flattened table
 function Lib.flatten_table_and_split_strings(input)
@@ -666,7 +638,6 @@ function Lib.flatten_table_and_split_strings(input)
   end
 
   local function add_value_to_output(value)
-    Lib.logger.debug("value: ", value)
     if value == nil then
       return
     end
@@ -793,32 +764,8 @@ end
 ---@param session_control_conf SessionControl
 ---@return string|nil name Decoded name for autosave_and_restore
 function Lib.get_alternate_session_name(session_control_conf)
-  if not session_control_conf then
-    Lib.logger.error("No session_control in config!")
-    return nil
-  end
-
-  local filepath = vim.fn.expand(session_control_conf.control_dir) .. session_control_conf.control_filename
-
-  if vim.fn.filereadable(filepath) == 0 then
-    return nil
-  end
-
-  local json = Lib.load_session_control_file(filepath)
-
-  local sessions = {
-    current = json.current,
-    alternate = json.alternate,
-  }
-
-  Lib.logger.debug("get_alternate_session_name", { sessions = sessions, json = json })
-
-  if sessions.current == sessions.alternate then
-    Lib.logger.info("Current session is the same as alternate, returning nil")
-    return nil
-  end
-
-  if not sessions.alternate then
+  local sessions = require("auto-session.history").read(session_control_conf)
+  if not sessions.alternate or sessions.current == sessions.alternate then
     return nil
   end
 
@@ -1068,16 +1015,31 @@ function Lib.conditional_buffer_wipeout(should_preserve_buffer)
   end
 end
 
+-- A picker can visit many rows while a key is held. Never read an
+-- arbitrary working file in full or send binary contents to the preview.
+local max_session_bytes = 8 * 1024 * 1024
+local max_preview_bytes = 1024 * 1024
+local function preview_text(path, limit)
+  local text = require("auto-session.storage").read_regular(path, uv.fs_stat(path), limit)
+  if text and not text:find("%z") then
+    return (text:gsub("\r?\n$", ""))
+  end
+end
+
+function Lib.can_preview_file(path)
+  local entry = uv.fs_stat(path)
+  return entry and entry.type == "file" and entry.size <= max_preview_bytes
+end
+
 ---Parse a session file and generate a summary table, including a
 ---list of open buffers
 ---@param session_path string Path to the session file
 ---@return table|nil Summary containing tabs, windows, buffers, and cwd
 function Lib.create_session_summary(session_path)
-  if vim.fn.filereadable(session_path) ~= 1 then
+  local text = preview_text(session_path, max_session_bytes)
+  if not text then
     return nil
   end
-
-  local lines = vim.fn.readfile(session_path)
   local summary = {
     buffers = {},
     current_buffer = nil,
@@ -1092,7 +1054,7 @@ function Lib.create_session_summary(session_path)
 
   local current_tab_idx = 1
 
-  for _, line in ipairs(lines) do
+  for line in vim.gsplit(text, "\r?\n") do
     local line_num, buffer_path = line:match("^badd%s+%+(%d+)%s+(.+)$")
     if not line_num then
       buffer_path = line:match("^badd%s+(.+)$")
@@ -1255,7 +1217,7 @@ function Lib.format_session_summary(summary)
   if #summary.buffers > 0 then
     table.insert(lines, "")
     table.insert(lines, "Buffers:")
-    for i, buffer in ipairs(summary.buffers) do
+    for _, buffer in ipairs(summary.buffers) do
       local indicator = ""
       if buffer.path == summary.current_buffer then
         indicator = " *"
@@ -1324,11 +1286,12 @@ function Lib.get_session_preview(session_path, previewer)
 
     local file_name = Lib.resolve_filename_path(summary.current_buffer, summary.cwd)
 
-    if vim.fn.filereadable(file_name) ~= 1 then
-      return { "Active buffer file not found: " .. summary.current_buffer }, nil
+    local text = preview_text(file_name, max_preview_bytes)
+    if not text then
+      return { "Active file unavailable, binary or larger than 1 MiB" }, nil
     end
 
-    local lines = vim.fn.readfile(file_name)
+    local lines = vim.split(text, "\r?\n")
     local ft = vim.filetype.match({ filename = file_name })
     local filetype = ft or ""
 
@@ -1338,7 +1301,11 @@ function Lib.get_session_preview(session_path, previewer)
   if type(previewer) == "function" then
     local session_name = Lib.escaped_session_path_to_session_name(session_path)
     local session_filename = vim.fn.fnamemodify(session_path, ":t")
-    local session_lines = vim.fn.readfile(session_path)
+    local text = preview_text(session_path, max_session_bytes)
+    if not text then
+      return nil, nil
+    end
+    local session_lines = vim.split(text, "\r?\n")
     local lines, filetype = previewer(session_name, session_filename, session_lines)
     return lines, filetype
   end

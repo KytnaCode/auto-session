@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        neovim: [v0.12.0, v0.13.0]
+        neovim: [v0.12.0, v0.12.7, v0.13.0]
         include:
           - os: windows-latest
             neovim: v0.13.0
@@ -32,7 +32,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Ensure the Windows release can be unpacked
@@ -42,26 +42,9 @@ jobs:
         with:
           neovim: true
           version: ${{ matrix.neovim }}
-      - name: Prepare Plenary
-        run: |
-          # Match scripts/lazy_init.lua without running a remote bootstrap.
-          dir=.test/plugins/plenary.nvim
-          mkdir -p "$dir"
-          curl -fsSL --retry 3 https://codeload.github.com/cameronr/plenary.nvim/tar.gz/16c9b6e57674935d8a058d5095acffd9122bb19e |
-            tar xz -C "$dir" --strip-components=1
-      - name: Install picker test dependencies
+      - name: Install fzf for interactive picker tests
         if: runner.os == 'Linux'
         run: |
-          fetch() {
-            dir=".test/plugins/${1##*/}"
-            mkdir -p "$dir"
-            curl -fsSL --retry 3 "https://codeload.github.com/$1/tar.gz/$2" |
-              tar xz -C "$dir" --strip-components=1
-          }
-          fetch nvim-mini/mini.nvim 94cae4660a8b2d95dbbd56e1fbc6fcfa2716d152
-          fetch nvim-telescope/telescope.nvim a0bbec21143c7bc5f8bb02e0005fa0b982edc026
-          fetch folke/snacks.nvim 5eac729fa290248acfe10916d92a5ed5e5c0f9ed
-          fetch ibhagwan/fzf-lua 71fe5c16a2fc2897fc41d916b30b96d8a3a9811a
           # mini.test silently omits fzf-lua cases without the binary.
           curl -fsSL --retry 3 https://github.com/junegunn/fzf/releases/download/v0.65.2/fzf-0.65.2-linux_amd64.tar.gz -o fzf.tgz
           echo '5eb8efc0e94aa559f84ea83eeba99bea7dce818e63f92b4b62e60663220f1c14  fzf.tgz' | sha256sum -c -
@@ -81,6 +64,7 @@ jobs:
             TMPDIR=$(cd "$TMPDIR" && pwd -P)
             export TMPDIR
           fi
-          make tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
+          make TEST_PLUGINS=core tests/atomic_save_spec.lua tests/concurrent_save_spec.lua \
             tests/delete_failure_spec.lua tests/restore_safety_spec.lua \
-            tests/managed_files_spec.lua tests/restart_spec.lua tests/session_identity_spec.lua
+            tests/managed_files_spec.lua tests/restart_spec.lua tests/session_identity_spec.lua \
+            tests/history_spec.lua tests/hygiene_spec.lua

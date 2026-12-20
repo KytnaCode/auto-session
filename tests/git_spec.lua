@@ -7,44 +7,32 @@ describe("The git config", function()
   local Lib = require("auto-session.lib")
   local c = require("auto-session.config")
   -- Load the module before :cd changes how relative runtime paths resolve.
-  ---@diagnostic disable-next-line: unused-local
   local g = require("auto-session.git")
   local custom_git_branch_called = false
 
   as.setup({
     auto_session_use_git_branch = true,
-    -- log_level = "debug",
   })
 
   TL.clearSessionFilesAndBuffers()
 
   local git_test_dir = "test_git"
-  local git_test_path = TL.tests_base_dir .. "/" .. git_test_dir
+  local git_test_path = vim.fn.tempname() .. "/" .. git_test_dir
+  vim.fn.mkdir(git_test_path, "p")
+  local contents = vim.fn.readfile(TL.test_file)
+  vim.fn.writefile(contents, git_test_path .. "/test.txt")
+  vim.fn.writefile(contents, git_test_path .. "/other.txt")
+  vim.cmd.cd(vim.fn.fnameescape(git_test_path))
 
-  -- clear git test dir
-  vim.fn.delete(git_test_path, "rf")
-  vim.fn.mkdir(git_test_path)
-
-  -- get a file in that dir
-  vim.cmd("e " .. TL.test_file)
-  vim.cmd("w! " .. git_test_path .. "/test.txt")
-  vim.cmd("w! " .. git_test_path .. "/other.txt")
-  vim.cmd("silent %bw")
-
-  -- change to that dir
-  vim.cmd("cd " .. git_test_path)
-
-  local function runCmdAndPrint(cmd)
-    ---@diagnostic disable-next-line: unused-local
-    local result = vim.fn.system(cmd)
+  -- Stop at a failed fixture command instead of continuing in a parent repo.
+  local function git(...)
+    local result = vim.system({ "git", ... }, { cwd = git_test_path, text = true }):wait()
+    assert.equals(0, result.code, result.stderr)
   end
 
-  -- init repo and make a commit
-  runCmdAndPrint("git init -b main")
-  runCmdAndPrint('git config user.email "test@test.com"')
-  runCmdAndPrint('git config user.name "test"')
-  runCmdAndPrint("git add test.txt")
-  runCmdAndPrint("git commit -m 'init'")
+  git("init", "-b", "main")
+  git("add", "test.txt")
+  git("-c", "user.email=test@example.invalid", "-c", "user.name=Fixture", "commit", "--no-gpg-sign", "-m", "init")
 
   -- open a file so we have something to save
   vim.cmd("e test.txt")
@@ -126,7 +114,7 @@ describe("The git config", function()
   end)
 
   it("can get the session name of a git branch with a slash", function()
-    runCmdAndPrint("git checkout -b slash/branch")
+    git("checkout", "-b", "slash/branch")
 
     as.save_session()
 
@@ -137,9 +125,8 @@ describe("The git config", function()
   end)
 
   it("saves a session with a # in the branch name", function()
-    runCmdAndPrint("git checkout main")
-    -- Use the list form of system so no shell sees (and possibly mangles) the #
-    runCmdAndPrint({ "git", "checkout", "-b", "issue#516" })
+    git("checkout", "main")
+    git("checkout", "-b", "issue#516")
 
     local session_path = TL.session_dir .. TL.escapeSessionName(vim.fn.getcwd() .. "|issue#516") .. ".vim"
 
@@ -147,12 +134,11 @@ describe("The git config", function()
     assert.equals(1, vim.fn.filereadable(session_path))
     assert.equals(vim.fn.getcwd() .. " (branch: issue#516)", Lib.current_session_name())
 
-    runCmdAndPrint("git checkout main")
+    git("checkout", "main")
   end)
 
   it("load a session named with git branch from . directory", function()
     c.args_allow_single_directory = true
-    -- c.log_level = "debug"
 
     -- delete all buffers
     vim.cmd("silent %bw")
@@ -172,7 +158,7 @@ describe("The git config", function()
     vim.fn.argv:revert()
     c.auto_save = false
 
-    vim.fn.system("git switch main")
+    git("switch", "main")
   end)
 
   it("load a session named with git branch from directory argument", function()
@@ -261,7 +247,7 @@ describe("The git config", function()
     custom_git_branch_called = false
 
     -- make sure we're on the main branch
-    vim.fn.system("git switch -c main")
+    git("switch", "main")
 
     -- main should exist and be restored so no_restore shouldn't be triggered here
     assert.False(no_restore_called)
@@ -288,7 +274,7 @@ describe("The git config", function()
     end)
 
     -- switch to other-branch just to set it up
-    vim.fn.system("git switch -c other-branch")
+    git("switch", "-c", "other-branch")
     vim.wait(1000, function()
       return git_watch_triggered
     end)
@@ -306,7 +292,7 @@ describe("The git config", function()
     assert.equals(1, vim.fn.bufexists("other.txt"))
 
     git_watch_triggered = false
-    vim.fn.system("git switch main")
+    git("switch", "main")
     vim.wait(1000, function()
       return git_watch_triggered
     end)
@@ -318,7 +304,7 @@ describe("The git config", function()
     assert.equals(0, vim.fn.bufexists("other.txt"))
 
     git_watch_triggered = false
-    vim.fn.system("git switch other-branch")
+    git("switch", "other-branch")
     vim.wait(1000, function()
       return git_watch_triggered
     end)

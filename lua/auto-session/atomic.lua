@@ -83,6 +83,18 @@ local function replace(file, target, existing)
   assert(uv.fs_rename(file, target))
 end
 
+-- Metadata has no SessionWrite events. Its owner holds the lock across
+-- read, update and rename. Preserve any independent replacement.
+function M.write_metadata(path, expected, data)
+  staged(path, true, function(file)
+    assert(vim.fn.writefile({ data }, file) == 0, "Cannot stage metadata")
+  end, function(file)
+    local existing = writable(path)
+    assert(Storage.same_version(expected, existing), "Metadata changed during update")
+    replace(file, path, existing)
+  end)
+end
+
 local function current(save)
   return Storage.same_version(save.version, uv.fs_stat(save.path))
 end

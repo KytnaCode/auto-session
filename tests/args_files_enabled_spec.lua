@@ -20,8 +20,6 @@ describe("The args files enabled config", function()
     },
   })
 
-  local c = require("auto-session.config")
-
   TL.clearSessionFilesAndBuffers()
 
   it("can save a session", function()
@@ -85,8 +83,6 @@ describe("The args files enabled config", function()
     vim.cmd("e " .. TL.other_file)
     assert.equals(1, vim.fn.bufexists(TL.other_file))
 
-    local as = require("auto-session")
-
     c.auto_save = true
 
     assert.equals(true, as.auto_save_session())
@@ -106,8 +102,6 @@ describe("The args files enabled config", function()
     vim.cmd("e " .. TL.other_file)
     assert.equals(1, vim.fn.bufexists(TL.other_file))
 
-    local as = require("auto-session")
-
     c.auto_save = true
     c.args_allow_files_auto_save = function()
       return false
@@ -125,8 +119,6 @@ describe("The args files enabled config", function()
 
     vim.cmd("e " .. TL.other_file)
     assert.equals(1, vim.fn.bufexists(TL.other_file))
-
-    local as = require("auto-session")
 
     c.auto_save = true
     c.args_allow_files_auto_save = function()

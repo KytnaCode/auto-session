@@ -204,7 +204,7 @@ local defaults = {
 M.options = {}
 
 ---@type AutoSession.Config
----Explicit overrides after migration, shown in :checkhealth auto-session.
+---Explicit overrides after migration. Health reports only their names.
 M.options_without_defaults = {}
 
 ---Health checks use this flag to explain how to migrate older settings.

@@ -3,23 +3,25 @@ local TL = require("tests/test_lib")
 TL.clearSessionFilesAndBuffers()
 
 describe("The allowed dirs config", function()
-  local original_cwd
+  local original_cwd, original_home, scratch
   local uv = vim.uv
 
   before_each(function()
     TL.clearSessionFilesAndBuffers()
-    original_cwd = uv.cwd()
+    original_cwd, original_home = uv.cwd(), vim.env.HOME
+    scratch = vim.fn.tempname()
   end)
 
   after_each(function()
     uv.chdir(original_cwd)
+    vim.env.HOME = original_home
+    vim.fn.delete(scratch, "rf")
   end)
 
   local as = require("auto-session")
   local c = require("auto-session.config")
   as.setup({
     auto_session_allowed_dirs = { "/dummy" },
-    -- log_level = "debug",
   })
   local cwd = vim.fn.getcwd()
 
@@ -64,10 +66,9 @@ describe("The allowed dirs config", function()
       vim.cmd("cd " .. cwd)
 
       vim.cmd("e " .. TL.test_file)
-      c.allowed_dirs = { vim.fn.getcwd() .. "/tests/symlink-test" }
-
-      vim.fn.system("ln -snf test_files tests/symlink-test")
-      vim.cmd("cd tests/symlink-test")
+      c.allowed_dirs = { scratch }
+      assert(uv.fs_symlink(cwd .. "/tests/test_files", scratch))
+      vim.cmd.cd(vim.fn.fnameescape(scratch))
 
       local session_path = TL.makeSessionPath(vim.fn.getcwd())
       assert.equals(0, vim.fn.filereadable(session_path))
@@ -85,12 +86,12 @@ describe("The allowed dirs config", function()
     vim.cmd("e " .. TL.test_file)
 
     -- Set up a glob pattern for a path that doesn't exist yet
-    local test_base = cwd .. "/tests/nonexistent"
+    local test_base = scratch
     c.allowed_dirs = { test_base .. "/*" }
 
     -- Create the directory structure
     vim.fn.mkdir(test_base .. "/subdir", "p")
-    vim.cmd("cd " .. test_base .. "/subdir")
+    vim.cmd.cd(vim.fn.fnameescape(test_base .. "/subdir"))
 
     local session_path = TL.makeSessionPath(vim.fn.getcwd())
     assert.equals(0, vim.fn.filereadable(session_path))
@@ -99,96 +100,81 @@ describe("The allowed dirs config", function()
 
     -- Make sure the session was created
     assert.equals(1, vim.fn.filereadable(session_path))
-
-    -- Cleanup
-    vim.fn.delete(test_base, "rf")
   end)
 
   it("doesn't save for paths that don't match the glob pattern", function()
     vim.cmd("cd " .. cwd)
     vim.cmd("e " .. TL.test_file)
 
-    local test_base = cwd .. "/tests/glob_test"
+    local test_base = scratch
     c.allowed_dirs = { test_base .. "/allowed/*" }
 
     -- Create a directory that should NOT match
     vim.fn.mkdir(test_base .. "/not_allowed/subdir", "p")
-    vim.cmd("cd " .. test_base .. "/not_allowed/subdir")
+    vim.cmd.cd(vim.fn.fnameescape(test_base .. "/not_allowed/subdir"))
 
     local session_path = TL.makeSessionPath(vim.fn.getcwd())
     as.auto_save_session()
 
     -- Make sure the session was NOT created
     assert.equals(0, vim.fn.filereadable(session_path))
-
-    -- Cleanup
-    vim.fn.delete(test_base, "rf")
   end)
 
   it("saves for paths that match the glob pattern", function()
     vim.cmd("cd " .. cwd)
     vim.cmd("e " .. TL.test_file)
 
-    local test_base = cwd .. "/tests/glob_test2"
+    local test_base = scratch
     c.allowed_dirs = { test_base .. "/allowed/*" }
 
     -- Create a directory that SHOULD match
     vim.fn.mkdir(test_base .. "/allowed/subdir", "p")
-    vim.cmd("cd " .. test_base .. "/allowed/subdir")
+    vim.cmd.cd(vim.fn.fnameescape(test_base .. "/allowed/subdir"))
 
     local session_path = TL.makeSessionPath(vim.fn.getcwd())
     as.auto_save_session()
 
     -- Make sure the session WAS created
     assert.equals(1, vim.fn.filereadable(session_path))
-
-    -- Cleanup
-    vim.fn.delete(test_base, "rf")
   end)
 
   it("matches only one directory level with single *", function()
     vim.cmd("cd " .. cwd)
     vim.cmd("e " .. TL.test_file)
 
-    local test_base = cwd .. "/tests/glob_depth"
+    local test_base = scratch
     c.allowed_dirs = { test_base .. "/*" }
 
     -- This should match (one level deep)
     vim.fn.mkdir(test_base .. "/level1", "p")
-    vim.cmd("cd " .. test_base .. "/level1")
+    vim.cmd.cd(vim.fn.fnameescape(test_base .. "/level1"))
     local session_path1 = TL.makeSessionPath(vim.fn.getcwd())
     as.auto_save_session()
     assert.equals(1, vim.fn.filereadable(session_path1))
 
     -- This should NOT match (two levels deep)
     vim.fn.mkdir(test_base .. "/level1/level2", "p")
-    vim.cmd("cd " .. test_base .. "/level1/level2")
+    vim.cmd.cd(vim.fn.fnameescape(test_base .. "/level1/level2"))
     local session_path2 = TL.makeSessionPath(vim.fn.getcwd())
     as.auto_save_session()
     assert.equals(0, vim.fn.filereadable(session_path2))
-
-    -- Cleanup
-    vim.fn.delete(test_base, "rf")
   end)
 
   it("handles tilde expansion in glob patterns", function()
     vim.cmd("e " .. TL.test_file)
 
-    local home = vim.fn.expand("~")
-    local test_dir = home .. "/.auto-session-test-glob"
+    vim.env.HOME = scratch
+    local test_dir = scratch .. "/.auto-session-test-glob"
 
     c.allowed_dirs = { "~/.auto-session-test-glob/*" }
 
     vim.fn.mkdir(test_dir .. "/subdir", "p")
-    vim.cmd("cd " .. test_dir .. "/subdir")
+    vim.cmd.cd(vim.fn.fnameescape(test_dir .. "/subdir"))
 
     local session_path = TL.makeSessionPath(vim.fn.getcwd())
     as.auto_save_session()
 
     -- Make sure the session was created
     assert.equals(1, vim.fn.filereadable(session_path))
-
-    -- Cleanup
-    vim.fn.delete(test_dir, "rf")
   end)
 end)

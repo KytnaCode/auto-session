@@ -163,7 +163,6 @@ describe("single_session_mode", function()
     })
 
     -- Verify vim.v.this_session is set to original directory session
-    local original_session_path = TL.session_dir .. lib.escape_session_name(original_cwd) .. ".vim"
     assert.equals(original_session_path, vim.v.this_session)
 
     -- Now restore the session from tests directory
@@ -171,7 +170,6 @@ describe("single_session_mode", function()
 
     -- After restoring the session, vim.v.this_session should be updated
     -- to match the restored session and manually_named_session should be set
-    local tests_session_path = TL.session_dir .. lib.escape_session_name(tests_cwd) .. ".vim"
     assert.equals(tests_session_path, vim.v.this_session)
     assert.True(as.manually_named_session)
 

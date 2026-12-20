@@ -16,10 +16,10 @@ local function resolve_watch_path(cwd, towatch)
   local out = vim.fn.systemlist({ "git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-path", git_path })
 
   if vim.v.shell_error ~= 0 or not out[1] or out[1] == "" then
-    return vim.fs.normalize(vim.fs.joinpath(cwd, towatch))
+    return vim.fs.normalize(vim.fs.joinpath(cwd, towatch), { expand_env = false })
   end
 
-  return vim.fs.normalize(out[1])
+  return vim.fs.normalize(out[1], { expand_env = false })
 end
 
 function M.on_git_watch_event(cwd, current_branch)
@@ -38,14 +38,9 @@ function M.on_git_watch_event(cwd, current_branch)
     local custom_tag = Config.custom_session_tag and Config.custom_session_tag(cwd) or nil
     local session_name = Lib.combine_session_name_with_git_and_tag(cwd, current_branch, custom_tag, false)
 
-    -- Set vim.v.this_session to one named for current_branch (otherwise it would save to new_branch)
-    -- And set manually_named_session = true so we use that name
-    vim.v.this_session = AutoSession.get_root_dir() .. Lib.escape_session_name(session_name) .. ".vim"
-    AutoSession.manually_named_session = true
-    AutoSession.auto_save_session()
-
-    -- We don't want to keep using this name so clear the flag here
-    AutoSession.manually_named_session = false
+    if AutoSession.auto_save_session(session_name) then
+      AutoSession.manually_named_session = false
+    end
   end
 
   if Lib.has_modified_buffers() then

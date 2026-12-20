@@ -157,49 +157,49 @@ describe("Lib / Helper functions", function()
   end)
 
   it("can get display name", function()
-    local splits = Lib.get_session_display_name_as_table("%2FUsers%2Fcam%2FDev%2Fneovim-dev%2Fauto-session.vim")
+    local splits = Lib.get_session_display_name_as_table("%2FUsers%2Fexample%2FDev%2Fneovim-dev%2Fauto-session.vim")
 
     assert.equals(1, #splits)
-    assert.equals("/Users/cam/Dev/neovim-dev/auto-session", splits[1])
+    assert.equals("/Users/example/Dev/neovim-dev/auto-session", splits[1])
 
     assert.equals(
-      "/Users/cam/Dev/neovim-dev/auto-session",
-      (Lib.get_session_display_name("%2FUsers%2Fcam%2FDev%2Fneovim-dev%2Fauto-session.vim"))
+      "/Users/example/Dev/neovim-dev/auto-session",
+      (Lib.get_session_display_name("%2FUsers%2Fexample%2FDev%2Fneovim-dev%2Fauto-session.vim"))
     )
 
-    splits = Lib.get_session_display_name_as_table("%2FUsers%2Fcam%2Ftmp%2Fa%7Cmain.vim")
+    splits = Lib.get_session_display_name_as_table("%2FUsers%2Fexample%2Ftmp%2Fa%7Cmain.vim")
 
     assert.equals(2, #splits)
-    assert.equals("/Users/cam/tmp/a", splits[1])
+    assert.equals("/Users/example/tmp/a", splits[1])
     assert.equals("(branch: main)", splits[2])
 
     assert.equals(
-      "/Users/cam/tmp/a (branch: main)",
-      (Lib.get_session_display_name("%2FUsers%2Fcam%2Ftmp%2Fa%7Cmain.vim"))
+      "/Users/example/tmp/a (branch: main)",
+      (Lib.get_session_display_name("%2FUsers%2Fexample%2Ftmp%2Fa%7Cmain.vim"))
     )
   end)
 
   it("display names with custom tags work", function()
-    local splits = Lib.get_session_display_name_as_table("%2FUsers%2Fcam%2Ftmp%2Fa%7Cmain%7Cmytag.vim")
+    local splits = Lib.get_session_display_name_as_table("%2FUsers%2Fexample%2Ftmp%2Fa%7Cmain%7Cmytag.vim")
 
     assert.equals(2, #splits)
-    assert.equals("/Users/cam/tmp/a", splits[1])
+    assert.equals("/Users/example/tmp/a", splits[1])
     assert.equals("(branch: main, tag: mytag)", splits[2])
 
     assert.equals(
-      "/Users/cam/tmp/a (branch: main, tag: mytag)",
-      (Lib.get_session_display_name("%2FUsers%2Fcam%2Ftmp%2Fa%7Cmain%7Cmytag.vim"))
+      "/Users/example/tmp/a (branch: main, tag: mytag)",
+      (Lib.get_session_display_name("%2FUsers%2Fexample%2Ftmp%2Fa%7Cmain%7Cmytag.vim"))
     )
 
-    splits = Lib.get_session_display_name_as_table("%2FUsers%2Fcam%2Ftmp%2Fa%7C%7Cmytag.vim")
+    splits = Lib.get_session_display_name_as_table("%2FUsers%2Fexample%2Ftmp%2Fa%7C%7Cmytag.vim")
 
     assert.equals(2, #splits)
-    assert.equals("/Users/cam/tmp/a", splits[1])
+    assert.equals("/Users/example/tmp/a", splits[1])
     assert.equals("(tag: mytag)", splits[2])
 
     assert.equals(
-      "/Users/cam/tmp/a (tag: mytag)",
-      (Lib.get_session_display_name("%2FUsers%2Fcam%2Ftmp%2Fa%7C%7Cmytag.vim"))
+      "/Users/example/tmp/a (tag: mytag)",
+      (Lib.get_session_display_name("%2FUsers%2Fexample%2Ftmp%2Fa%7C%7Cmytag.vim"))
     )
   end)
 

@@ -1,80 +1,47 @@
 ---@diagnostic disable: undefined-field
 local TL = require("tests/test_lib")
+local session = require("auto-session")
 
-local custom_session_dir = "/tests/custom_sessions/"
+describe("Custom session directories", function()
+  local original_home = vim.env.HOME
+  local root
 
-TL.clearSessionFilesAndBuffers()
-TL.clearSessionFiles(vim.fn.getcwd() .. custom_session_dir)
-
-describe("A custom session dir config", function()
-  local as = require("auto-session")
-  as.setup({
-    -- Remove trailing slash
-    auto_session_root_dir = vim.fn.getcwd() .. custom_session_dir,
-    -- log_level = "debug",
-  })
-
-  TL.clearSessionFilesAndBuffers()
-
-  vim.cmd("e " .. TL.test_file)
-
-  it("can save default session to the directory", function()
-    vim.cmd("AutoSession save")
-
-    assert.equals(1, vim.fn.bufexists(TL.test_file))
-
-    local session_path = vim.fn.getcwd()
-      .. custom_session_dir
-      .. TL.escapeSessionName(TL.default_session_name)
-      .. ".vim"
-
-    -- Make sure it is the same as if it had the trailing slash
-    print(session_path)
-    assert.equals(1, vim.fn.filereadable(session_path))
-
-    -- Make sure default session isn't there
-    assert.equals(0, vim.fn.filereadable(TL.default_session_path))
+  before_each(function()
+    TL.clearSessionFilesAndBuffers()
+    vim.v.this_session = ""
+    session.manually_named_session = false
+    vim.env.HOME = vim.fn.tempname()
+    root = vim.env.HOME .. "/sessions"
   end)
 
-  it("can load default session from the directory", function()
-    assert.equals(1, vim.fn.bufexists(TL.test_file))
-
-    vim.cmd("silent %bw")
-
-    -- Make sure the buffer is gone
-    assert.equals(0, vim.fn.bufexists(TL.test_file))
-
-    vim.cmd("AutoSession restore")
-
-    assert.equals(1, vim.fn.bufexists(TL.test_file))
+  after_each(function()
+    vim.env.HOME = original_home
   end)
 
-  local named_session = "mysession"
+  for _, expand in ipairs({ true, false }) do
+    for _, name in ipairs({ "", "mysession" }) do
+      local key = name == "" and TL.default_session_name or name
+      local label = (name == "" and "directory" or "named") .. (expand and " under ~" or " without a trailing slash")
 
-  it("can save a named session to the directory", function()
-    vim.cmd("AutoSession save " .. named_session)
+      local function save()
+        session.setup({ root_dir = expand and "~/sessions/" or root, auto_save = false, auto_restore = false })
+        vim.cmd.edit(TL.test_file)
+        vim.cmd("AutoSession save " .. name)
+      end
 
-    assert.equals(1, vim.fn.bufexists(TL.test_file))
+      it("saves " .. label, function()
+        save()
+        assert.equals(1, vim.fn.filereadable(root .. "/" .. TL.escapeSessionName(key) .. ".vim"))
+        assert.equals(0, vim.fn.filereadable(TL.makeSessionPath(key)))
+      end)
 
-    local session_path = vim.fn.getcwd() .. custom_session_dir .. named_session .. ".vim"
-
-    -- Make sure it is the same as if it had the trailing slash
-    assert.equals(1, vim.fn.filereadable(session_path))
-
-    -- Make sure default session isn't there
-    assert.equals(0, vim.fn.filereadable(TL.default_session_path))
-  end)
-
-  it("can load a named session from the directory", function()
-    assert.equals(1, vim.fn.bufexists(TL.test_file))
-
-    vim.cmd("silent %bw")
-
-    -- Make sure the buffer is gone
-    assert.equals(0, vim.fn.bufexists(TL.test_file))
-
-    vim.cmd("AutoSession restore " .. named_session)
-
-    assert.equals(1, vim.fn.bufexists(TL.test_file))
-  end)
+      it("restores " .. label, function()
+        save()
+        vim.cmd("silent %bw!")
+        assert.equals(0, vim.fn.bufexists(TL.test_file))
+        vim.cmd("AutoSession restore " .. name)
+        assert.equals(1, vim.fn.bufexists(TL.test_file))
+      end)
+    end
+  end
 end)
