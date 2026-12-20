@@ -412,7 +412,7 @@ function AutoSession.auto_save_session(outgoing)
 
   -- A branch transition supplies its old key without rewriting the active
   -- identity. Normal exit saves follow the active manual name.
-  local current_session = outgoing
+  local current_session = type(outgoing) == "string" and outgoing or nil
   if not current_session and AutoSession.manually_named_session and vim.v.this_session ~= "" then
     current_session = get_session_name()
     if not current_session then
@@ -645,22 +645,22 @@ local function start()
   return did_auto_restore
 end
 
--- The previous server can still be waiting for our VimEnter to finish
--- before it runs VimLeavePre. Only wait from a scheduled callback, with
--- automatic saves suppressed until it is safe to read the outgoing save.
-local function finish_restart(parent, timeout)
-  local function exited()
-    -- A Unix child can be reparented before the old PID is reaped.
-    if uv.os_getppid() ~= parent then
-      return true
-    end
-    -- Signal zero probes process existence without sending a signal.
-    local _, _, code = uv.kill(parent, 0)
-    return code == "ESRCH"
+-- The old server can still be waiting for startup RPCs before VimLeavePre.
+-- A blocking wait (even in vim.schedule) can stall both editors on 0.12.
+local function parent_exited(parent)
+  -- A Unix child can be reparented before the old PID is reaped.
+  if uv.os_getppid() ~= parent then
+    return true
   end
-  local ready = vim.wait(timeout, exited, 10, true)
+  -- Signal zero probes process existence without sending a signal.
+  local _, _, code = uv.kill(parent, 0)
+  return code == "ESRCH"
+end
+
+local function finish_restart(ready, initial_session)
   restart_pending = false
-  if not Config.enabled then
+  -- A manual save or restore while waiting supersedes startup.
+  if not Config.enabled or vim.v.this_session ~= initial_session then
     return
   end
   if not ready or Lib.has_modified_buffers() then
@@ -689,9 +689,17 @@ function AutoSession.start()
   restart_parent = nil
   if parent and parent > 1 and timeout > 0 and auto_restore() then
     restart_pending = true
-    vim.schedule(function()
-      finish_restart(parent, timeout)
-    end)
+    local initial_session = vim.v.this_session
+    local deadline = uv.hrtime() + timeout * 1e6
+    local function poll()
+      local ready = parent_exited(parent)
+      if ready or uv.hrtime() >= deadline or not Config.enabled then
+        finish_restart(ready, initial_session)
+      else
+        vim.defer_fn(poll, 10)
+      end
+    end
+    vim.schedule(poll)
     return false
   end
   return start()
