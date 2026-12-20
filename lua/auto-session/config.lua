@@ -91,6 +91,7 @@ local M = {}
 ---@field name? string
 ---@field path? string
 ---@field is_autosave boolean
+---@field is_restart boolean True for a save requested by :AutoSession restart
 ---@field published boolean Whether the writer published the main script
 ---@field error? string
 ---

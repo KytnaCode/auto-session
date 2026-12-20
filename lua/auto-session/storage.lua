@@ -254,6 +254,32 @@ local function session_files(path)
   return files
 end
 
+-- Compare the same metadata as same_version across a process boundary.
+-- Keep missing slots, the logical root and the target of any primary link.
+-- This is a change detector for cooperating editors, not authentication.
+function M.layout_stamp(path)
+  local entries = { path }
+  local function add(file, stat)
+    entries[#entries + 1] = file
+    entries[#entries + 1] = stat
+        and {
+          stat.dev,
+          stat.ino,
+          stat.size,
+          stat.mtime.sec,
+          stat.mtime.nsec,
+          stat.ctime.sec,
+          stat.ctime.nsec,
+        }
+      or false
+  end
+  for _, file in ipairs(session_files(path)) do
+    add(file, M.entry(file))
+  end
+  add(path, assert(uv.fs_stat(path)))
+  return vim.fn.sha256(vim.base64.encode(vim.mpack.encode(entries)))
+end
+
 -- Check the whole layout, including metadata that an integration may
 -- access directly from a SessionLoadPost or SessionWritePost callback.
 function M.check_spelling(path)

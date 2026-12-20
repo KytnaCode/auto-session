@@ -46,9 +46,51 @@ describe("Restart coordination", function()
       process.stderr
     )
     local result = vim.json.decode(vim.fn.readfile(report)[1])
+    result.saves = vim.fn.filereadable(dir .. "/saves") == 1 and vim.fn.readfile(dir .. "/saves") or {}
     vim.fn.delete(dir, "rf")
     return result
   end
+
+  for _, mode in ipairs({ "verified", "verified-direct", "verified-tag" }) do
+    it("writes once and restores the exact outgoing identity with " .. mode, function()
+      local result = restart(mode)
+      assert.same({ "true" }, result.saves)
+      assert.equals(1, result.restored)
+      assert.equals(0, result.skipped)
+      assert.equals(2, result.commands)
+      assert.equals("second.txt", result.current)
+      assert.is_nil(result.handoff)
+      if mode == "verified-tag" then
+        assert.matches("saved%.vim$", result.filename)
+        assert.False(result.manual)
+      else
+        assert.equals("my%20%2520%20%7C%20review.vim", result.filename)
+        assert.True(result.manual)
+      end
+    end)
+  end
+
+  for _, mode in ipairs({ "verified-dirty", "verified-replaced" }) do
+    it("blocks fallback to the directory session when " .. mode, function()
+      local result = restart(mode)
+      assert.same({ "true" }, result.saves)
+      assert.equals(0, result.restored)
+      assert.equals(1, result.skipped)
+      assert.False(result.autosave)
+      assert.equals("", result.filename)
+      if mode == "verified-dirty" then
+        assert.True(result.modified)
+        assert.equals("new draft", result.line)
+      end
+    end)
+  end
+
+  it("lets plain native restart own its layout", function()
+    local result = restart("plain")
+    assert.same({}, result.saves)
+    assert.equals(0, result.restored)
+    assert.equals(0, result.skipped)
+  end)
 
   it("restores the outgoing script and commands after a delayed exit save", function()
     local result = restart("wait")
