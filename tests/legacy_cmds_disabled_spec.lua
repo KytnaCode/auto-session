@@ -1,5 +1,5 @@
 ---@diagnostic disable: undefined-field
-local TL = require("tests/test_lib")
+require("tests/test_lib")
 
 describe("legacy_cmds=false", function()
   local as = require("auto-session")

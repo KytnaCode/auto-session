@@ -43,21 +43,10 @@ local function extension_search_session(custom_opts)
     custom_opts.picker_opts.previewer = false
   end
 
-  local theme_opts = {}
-  if custom_opts.picker_opts.theme then
-    -- if the user specified a theme
-    local theme = "get_" .. custom_opts.picker_opts.theme
-    if telescope_themes[theme] then
-      -- and it exists, use it
-      theme_opts = telescope_themes[theme](custom_opts.picker_opts)
-    else
-      -- otherwise, just use their options
-      theme_opts = custom_opts.picker_opts
-    end
-  else
-    -- use dropdown as the default theme
-    theme_opts = telescope_themes.get_dropdown(custom_opts.picker_opts)
-  end
+  -- Unknown themes still accept raw picker options.
+  local options = custom_opts.picker_opts
+  local theme = telescope_themes["get_" .. (options.theme or "dropdown")]
+  local theme_opts = theme and theme(options) or options
 
   if type(theme_opts.path_display) == "table" then
     -- If there's a path_display setting, we have to force path_display.absolute = true here,

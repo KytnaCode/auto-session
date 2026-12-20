@@ -1217,7 +1217,7 @@ function Lib.format_session_summary(summary)
   if #summary.buffers > 0 then
     table.insert(lines, "")
     table.insert(lines, "Buffers:")
-    for i, buffer in ipairs(summary.buffers) do
+    for _, buffer in ipairs(summary.buffers) do
       local indicator = ""
       if buffer.path == summary.current_buffer then
         indicator = " *"

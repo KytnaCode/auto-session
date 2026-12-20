@@ -2,28 +2,31 @@ NVIM = nvim
 PANVIMDOC ?= .test/panvimdoc/panvimdoc.sh
 
 FILES := $(wildcard tests/*_spec.lua)
-PLUGINS := .test/plugins
+TEST_PLUGINS ?= all
+.NOTPARALLEL:
 
-.PHONY: test tests $(FILES) plenary-tests mini-tests lazy clean readme docs
+.PHONY: test tests $(FILES) plenary-tests mini-tests test-plugins lazy clean readme docs
 
 # The suites share .test data. Run them serially from the repository root.
 test tests: plenary-tests mini-tests
 
 # Plenary starts a fresh editor for each spec file.
-plenary-tests: $(PLUGINS)
+plenary-tests: test-plugins
 	$(NVIM) --clean --headless -u scripts/minimal_init.lua +"PlenaryBustedDirectory tests {minimal_init = 'scripts/minimal_init.lua', sequential=true}"
 
 # For example, make tests/delete_failure_spec.lua
-$(FILES): $(PLUGINS)
+$(FILES): test-plugins
 	$(NVIM) --clean --headless -u scripts/minimal_init.lua +"PlenaryBustedFile $@ {minimal_init = 'scripts/minimal_init.lua'}"
 
 # mini.test drives the picker UIs in child editors.
-mini-tests: $(PLUGINS)
+mini-tests: test-plugins
 	$(NVIM) --headless --noplugin -u scripts/minimal_init_mini.lua -c "lua MiniTest.run()"
 
-# Bootstrap on first use. Run make lazy explicitly to retry an interrupted install.
-lazy $(PLUGINS):
-	$(NVIM) --headless -u scripts/lazy_init.lua +"qa!"
+# Retain the old make target for existing contributor scripts.
+lazy: test-plugins
+
+test-plugins:
+	bash scripts/test-plugins.sh "$(TEST_PLUGINS)"
 
 readme:
 	$(NVIM) --clean --headless -l scripts/update_readme.lua

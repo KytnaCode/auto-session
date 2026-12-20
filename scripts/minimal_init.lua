@@ -2,29 +2,26 @@
 -- these same directories, so run suites sequentially in one checkout.
 -- See CONTRIBUTING.md for the bootstrap command and troubleshooting.
 local root = vim.fn.fnamemodify("./.test", ":p")
-local plugin_root = ".test/plugins/"
+local plugin_root = root .. "plugins/"
 
 -- Point stdpath() at the checkout before loading the plugin or test helpers.
 for _, name in ipairs({ "config", "data", "state", "cache" }) do
   vim.env[("XDG_%s_HOME"):format(name:upper())] = root .. name
 end
 
--- Only scripts/lazy_init.lua runs lazy.nvim. Tests use the installed plugins directly.
-local uv = vim.uv
-local handle = uv.fs_scandir(vim.fn.expand(plugin_root))
-while handle do
-  local file, type = uv.fs_scandir_next(handle)
-  if not file then
-    break
-  end
-
-  if type == "directory" then
-    vim.opt.rtp:append(plugin_root .. file)
+-- Load only the declared test dependencies. An old checkout or a failed
+-- bootstrap may have left other directories in the cache.
+for _, line in ipairs(vim.fn.readfile("scripts/test-plugins.lock")) do
+  local name, digest = line:match("^[^/]+/(%S+) %x+ (%x+)$")
+  local path = plugin_root .. name
+  local marker = path .. "/.archive-sha256"
+  if vim.fn.getftype(path) == "dir" and vim.fn.getftype(marker) == "file" and vim.fn.readfile(marker)[1] == digest then
+    vim.opt.rtp:append(path)
+  elseif name == "plenary.nvim" then
+    error("Missing or stale Plenary. Run make test-plugins from the repository root.")
   end
 end
-
--- Add current directory to 'runtimepath' so we can load auto-session
-vim.cmd([[let &rtp.=','.getcwd()]])
+vim.opt.rtp:prepend(vim.fn.getcwd())
 
 -- Register Plenary commands for both the directory and single-file targets.
 require("plenary")

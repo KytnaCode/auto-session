@@ -1,7 +1,7 @@
 ---@diagnostic disable: undefined-field, undefined-global
 -- Define helper aliases
 local new_set = MiniTest.new_set
-local expect, eq = MiniTest.expect, MiniTest.expect.equality
+local expect = MiniTest.expect
 
 local TL = require("tests/test_lib")
 
@@ -19,7 +19,7 @@ local function make_tests(picker, autosession_config, other_config)
       end,
       pre_case = function()
         -- Restart child process with custom 'init.lua' script
-        child.restart({ "-u", "scripts/minimal_init_mini.lua", "-V9" })
+        child.restart({ "-u", "scripts/minimal_init_mini.lua" })
         -- Load tested plugin with passed config
         child.lua(string.format(
           [[
@@ -82,13 +82,11 @@ local function make_tests(picker, autosession_config, other_config)
     child.cmd("AutoSession search")
     vim.uv.sleep(300)
     child.type_keys("project_x")
-    -- print(child.get_screenshot())
     vim.uv.sleep(300)
     child.type_keys("<cr>")
     sleep_wait(2000, function()
       return child.fn.bufexists(TL.other_file) == 1
     end, 100)
-    -- print(child.get_screenshot())
     expect.equality(1, child.fn.bufexists(TL.other_file))
   end
 
@@ -98,7 +96,6 @@ local function make_tests(picker, autosession_config, other_config)
       child.cmd("AutoSession deletePicker")
       vim.uv.sleep(300)
       child.type_keys("mysession")
-      -- print(child.get_screenshot())
       vim.uv.sleep(300)
       child.type_keys("<cr>")
       sleep_wait(2000, function()
@@ -116,11 +113,9 @@ local function make_tests(picker, autosession_config, other_config)
       vim.uv.sleep(100)
       child.type_keys("<C-Y>")
       vim.uv.sleep(100)
-      -- print(child.get_screenshot())
       local copy_name = "copy"
       child.type_keys(copy_name .. "<cr>")
       local filepath = TL.makeSessionPath(session_name .. copy_name)
-      -- print(child.get_screenshot())
       sleep_wait(2000, function()
         return vim.fn.filereadable(filepath) == 1
       end, 100)
@@ -132,7 +127,6 @@ local function make_tests(picker, autosession_config, other_config)
       child.cmd("AutoSession search")
       vim.uv.sleep(300)
       child.type_keys("mysession")
-      -- print(child.get_screenshot())
       vim.uv.sleep(300)
       child.type_keys("<c-d>")
       sleep_wait(2000, function()
@@ -201,8 +195,8 @@ end
 
 for _, picker in ipairs(pickers) do
   combined["tests with picker " .. picker[1]] = make_tests(picker[1], {
-    auto_save_enabled = false,
-    auto_restore_enabled = false,
+    auto_save = false,
+    auto_restore = false,
     session_lens = {
       picker = picker[1],
     },
