@@ -3,6 +3,10 @@ local Lib = require("auto-session.lib")
 local git = require("auto-session.git")
 
 describe("Git watcher", function()
+  if vim.env["AUTOSESSION_NIX_BUILD"] ~= nil then
+    return
+  end
+
   it("resolves the branch in paths with spaces", function()
     local dir = vim.fn.tempname() .. " with spaces"
     vim.fn.mkdir(dir, "p")
