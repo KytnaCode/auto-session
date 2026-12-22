@@ -7,6 +7,7 @@ Table of Contents                             *auto-session-table-of-contents*
 1. Installation                                    |auto-session-installation|
   - lazy.nvim                            |auto-session-installation-lazy.nvim|
   - vim.pack                              |auto-session-installation-vim.pack|
+  - Nix flake                            |auto-session-installation-nix-flake|
   - Migration                            |auto-session-installation-migration|
 2. First session                                  |auto-session-first-session|
 3. Commands                                            |auto-session-commands|
@@ -80,6 +81,31 @@ another plugin manager, install `abhi-k9/auto-session` there and omit the
     vim.pack.add({ "https://github.com/abhi-k9/auto-session" })
     vim.opt.sessionoptions:append("localoptions")
     require("auto-session").setup({ atomic_save = true })
+<
+
+
+NIX FLAKE                                *auto-session-installation-nix-flake*
+
+Add this repository as a flake input, the plugin is available at
+`auto-session.packages.${system}.default` and
+`auto-session.packages.${system}.auto-session`. To see supported systems check
+package-systems.nix <./nix/package-systems.nix>.
+
+>nix
+    {
+      inputs = {
+        nixpkgs.url = "...";
+
+        auto-session = {
+          url = "github:abhi-k9/auto-session";
+          inputs.nixpkgs.follows = "nixpkgs";
+        };
+      };
+
+      outputs = {auto-session, ...}: {
+        # Package available at `auto-session.packages.${system}.default` or `auto-session.packages.${system}.auto-session`.
+      };
+    }
 <
 
 If you customize `'sessionoptions'`, include `buffers` to reopen hidden buffers

@@ -42,6 +42,29 @@ vim.opt.sessionoptions:append("localoptions")
 require("auto-session").setup({ atomic_save = true })
 ```
 
+### Nix flake
+
+Add this repository as a flake input, the plugin is available at `auto-session.packages.${system}.default` and
+`auto-session.packages.${system}.auto-session`. To see supported systems check
+[package-systems.nix](./nix/package-systems.nix).
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "...";
+
+    auto-session = {
+      url = "github:abhi-k9/auto-session";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = {auto-session, ...}: {
+    # Package available at `auto-session.packages.${system}.default` or `auto-session.packages.${system}.auto-session`.
+  };
+}
+```
+
 If you customize `'sessionoptions'`, include `buffers` to reopen hidden buffers and `localoptions` for filetypes and highlighting. Check the effective settings with `:checkhealth auto-session`.
 
 ### Migration
@@ -384,7 +407,6 @@ For an existing synchronous `SessionWritePost` listener, wrap its final update i
 | `true` | The callback ran. Do not repeat it. |
 | `false` | The session changed or the guarded update failed. Discard the pending update. Completion reports `published = true` and `success = false`. |
 | `nil` | Outside an atomic post event, for example a native `:mksession`. Apply your usual policy. |
-
 
 ## Troubleshooting
 
